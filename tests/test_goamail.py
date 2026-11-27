@@ -7,6 +7,7 @@ what it was sent.
 """
 import asyncio
 import base64
+import email.header
 import email.message
 import email.quoprimime
 import imaplib
@@ -21,6 +22,8 @@ import sys
 import tempfile
 import time
 import unittest
+from collections import Counter
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -34,8 +37,12 @@ from tests.test_mail import (ASKED, CONFIG, DASHED, DRESSED, GLUED,  # noqa: E40
                              TALK_PAST, TWICE_NAMED,
                              PLACES, WIDE_CODE, WIDE_SPELT, WIDE_TOKENS, WORD_AFTER, Base,
                              built_to_place, escaped, straddling)
+from tests.test_mail import (ASKED_FOR, DIFFERING, IN_OTHER_TONGUES, KNOWN,  # noqa: E402
+                             LEFT_ALONE, MISREAD, PHRASES, WEDNESDAY, answering, as_0_9_0,
+                             came_then, corpus_round_last_week, handed_on, misread, model_read,
+                             on, undated)
 from dbus_fast import AuthError, DBusError  # noqa: E402
-from tuxistant import goamail, mail, research  # noqa: E402
+from tuxistant import goamail, mail, mail_dates, research  # noqa: E402
 from tuxistant.gate import Session  # noqa: E402
 from tuxistant.skills import Skills  # noqa: E402
 
@@ -2337,6 +2344,225 @@ class Decoding(Goa):
                      "Your Acme code\r\n４８２９\r\n" + "4829\r\n" * 2600,
                      built_to_place(size, PLACES)):
             self.assertLess(timed(text[:size]), max(0.25, 20 * ordinary), text[:20])
+
+
+def as_sent(m: dict) -> bytes:
+    """A mail of the floor tests' corpus as test_mail_differential's online_read has a server
+    send it."""
+    from tests.test_mail_differential import AUTHOR, _part
+    subject = m["subject"] if m["subject"].isascii() else \
+        email.header.Header(m["subject"], "utf-8").encode()
+    head = f"From: {AUTHOR}\r\nSubject: {subject}\r\nMIME-Version: 1.0\r\n"
+    parts = [_part(text, kind, m["cte"], m["tokens"][0])
+             for text, kind in ((m["plain"], "plain"), (m["html"], "html")) if text is not None]
+    if len(parts) == 1:
+        return (head + parts[0][0] + "\r\n").encode() + parts[0][1]
+    text = b"".join(b"--b\r\n" + h.encode() + b"\r\n" + body + b"\r\n" for h, body in parts)
+    return (head + 'Content-Type: multipart/alternative; boundary="b"\r\n\r\n').encode() \
+        + text + b"--b--\r\n"
+
+
+# The differential's questions through Online Accounts, each costing two searches of a server:
+# some of each kind, as test_mail's differential asks every one of Thunderbird's index.
+ASKED_ONLINE = (*(f"What did Acme send {phrase}?" for phrase in PHRASES[::3]),
+                *IN_OTHER_TONGUES[::3], *(question for question, _ in MISREAD), *LEFT_ALONE[::3])
+
+
+class Dated(Goa):
+    """A question that says when the mail came, read by a clock of the test's own, through
+    Online Accounts: the server is asked just what 0.9.0 asked it, and of the mails found those it
+    took in then are read first."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.clock(WEDNESDAY)
+
+    def clock(self, now: datetime) -> None:
+        patcher = mock.patch.object(mail, "_now", lambda: now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def searched(self, server) -> list[str]:
+        return [command.split(" SEARCH ", 1)[1] for command in server.commands
+                if " SEARCH " in command and " FROM " not in command and " UID " not in
+                command.split(" SEARCH ", 1)[1][:4]]
+
+    def asked(self, server, since: int = 0) -> list[str]:
+        """What the server was asked from that command on, without the tags."""
+        return [command.partition(" ")[2] for command in server.commands[since:]]
+
+    async def test_last_weeks_mail_is_read_first_and_the_server_is_not_told_the_days(self):
+        dates = {"Sunday 1 March": on(3, 1, 23, 59), "Monday 2 March": on(3, 2, 0, 0),
+                 "Friday 6 March": on(3, 6), "Sunday 8 March": on(3, 8, 23, 59),
+                 "Monday 9 March": on(3, 9, 0, 0), "Tuesday 10 March": on(3, 10),
+                 "Friday 20 February": on(2, 20)}
+        mails = [(message(f"Acme news, {day}", ACME, "Hello from Acme."), when)
+                 for day, when in dates.items()]
+        server = await self.mailbox([Box("INBOX", "", [(message("Hello", ACME, "Hi."), 900),
+                                                       *mails])])
+        with mock.patch.object(mail, "TRIED", 100), mock.patch.object(mail, "MAX_CHECKED", 100):
+            with undated():
+                await self.ask("What did Acme send last week?")
+            plain, self.model = len(server.commands), []
+            await self.ask("What did Acme send last week?")
+        self.assertEqual(self.asked(server, plain), self.asked(server)[:plain])
+        shown = [model_read(self.read(call)).split("\n", 1)[0] for call in range(len(self.model))]
+        self.assertEqual(sorted(shown[:3]), ["Acme news, Friday 6 March",
+                                             "Acme news, Monday 2 March",
+                                             "Acme news, Sunday 8 March"])
+        self.assertEqual(shown[3:], ["Acme news, Tuesday 10 March", "Acme news, Monday 9 March",
+                                     "Acme news, Sunday 1 March", "Acme news, Friday 20 February",
+                                     "Hello"])
+        self.assertTrue(self.searched(server))
+        for asked in self.searched(server):
+            self.assertNotIn("SINCE", asked)
+            self.assertNotIn("BEFORE", asked)
+        fetched = {uid for uid, section, *_ in server.fetched if section == "TEXT"}
+        self.assertEqual(fetched, set(range(1, 9)))
+
+    async def test_the_40_fetched_are_0_9_0_s_whatever_the_range(self):
+        """A range never widens the search: a busy day after it fills the newest 40, as it did in
+        0.9.0, and the mail from then behind them is neither fetched nor read."""
+        busy = [(message(f"Acme news {n}", ACME, "Hello from Acme."), on(3, 9, 8, n))
+                for n in range(goamail.FETCHED + 5)]
+        server = await self.mailbox([Box("INBOX", "", [
+            (message("Hello", ACME, "Hi."), 900),
+            (message("Acme news, Friday", ACME, "Hello from Acme."), on(3, 6)), *busy])])
+        self.says = ["Hello."]
+        said, _ = await self.ask("What did Acme send last week?")
+        self.assertTrue(said.startswith("Hello. That's from an email from acme.example on "
+                                        "Monday 9 March"), said)
+        fetched = {uid for uid, section, *_ in server.fetched if section == "TEXT"}
+        self.assertEqual(len(fetched), goamail.FETCHED)
+        self.assertNotIn(2, fetched)
+
+    async def test_a_word_not_in_ascii_is_asked_for_as_with_no_range(self):
+        bank = "Банк <info@bank.example>"
+        server = await self.mailbox([Box("INBOX", "", [
+            (message("Hello", bank, "Hi."), 900),
+            (message("Банк: выписка", bank, "Банк: ваша выписка за февраль готова."), on(3, 4)),
+            (message("Банк: выписка", bank, "Банк: ваша выписка за март готова."), on(3, 10))])])
+        with undated():
+            await self.ask("Что прислал банк на прошлой неделе?")
+        self.assertIn("за март", self.read(0))
+        plain, self.model = self.searched(server), []
+        self.says = ["The February statement is ready."]
+        said, _ = await self.ask("Что прислал банк на прошлой неделе?")
+        self.assertTrue(said.startswith("The February statement is ready. That's from an email "
+                                        "from bank.example on Wednesday 4 March"), said)
+        self.assertEqual(len(self.model), 1)
+        self.assertIn("за февраль", self.read())
+        self.assertIn('CHARSET UTF-8 TEXT "банк"', plain)
+        self.assertEqual(self.searched(server), plain * 2)
+
+    async def test_with_nothing_in_the_range_the_mails_are_read_as_with_no_range(self):
+        await self.mailbox([Box("INBOX", "", [(HELLO, 900), (PASSPORT, on(2, 20)),
+                                              (PASSPORT, on(3, 10))])])
+        plain = await self.ask("Did I apply to renew my passport?")
+        shown = [model_read(self.read(call)) for call in range(len(self.model))]
+        self.assertTrue(shown)
+        self.model = []
+        self.assertEqual(await self.ask("Did I apply to renew my passport last week?"), plain)
+        self.assertEqual([model_read(self.read(call)) for call in range(len(self.model))], shown)
+
+    async def test_a_phrase_read_wrong_still_finds_the_mail_asked_for(self):
+        """The mail the server took in on the days read is read first, and then the one asked
+        for (MISREAD)."""
+        answering(self, ASKED_FOR, "Here it is.")
+        for question, wanted in MISREAD:
+            with self.subTest(question):
+                await self.mailbox([Box("INBOX", "", [
+                    (message("Hello", ACME, "Hi."), 900),
+                    (message("Acme", ACME, f"Acme here, with {ASKED_FOR}."), wanted),
+                    (message("Acme", ACME, "Acme here, about something else."),
+                     misread(question))])])
+                self.model = []
+                said, _ = await self.ask(question)
+                self.assertTrue(said.startswith("Here it is. That's from an email from "
+                                                f"acme.example on {mail._day(wanted)}."), said)
+                self.assertIn("something else", self.read(0))
+
+    async def test_the_mails_found_are_0_9_0_s_and_only_their_order_differs(self):
+        """For every question, read, read wrong or left alone, the server is asked just what
+        0.9.0 asked it, and search hands on to be read just the mails 0.9.0's search found, each
+        as often, those the server took in in the range first and the rest after them, each in
+        0.9.0's order."""
+        server = await self.mailbox([Box("INBOX", "", [
+            *((message("Hello", author, "Hi."), 900) for author in KNOWN),
+            *((message(subject, author, body), when)
+              for author, subject, body, when in DIFFERING)])])
+        seen = Counter()
+        for question in ASKED_ONLINE:
+            with self.subTest(question):
+                start = len(server.commands)
+                old = await as_0_9_0(question)
+                middle = len(server.commands)
+                new = await handed_on(self, question)
+                self.assertEqual(self.asked(server, middle), self.asked(server, start)[
+                    :middle - start], "the server is asked the same")
+                self.assertCountEqual(new, old, "the mails found")
+                within = mail_dates.read(question, WEDNESDAY)
+                then = [found for found in old if came_then(within, found)]
+                self.assertEqual(new[:len(then)], then, "those from then first")
+                self.assertEqual(new[len(then):],
+                                 [found for found in old if not came_then(within, found)])
+                seen.update(read=within is not None, moved=new != old)
+        self.assertGreater(seen["read"], 25)
+        self.assertGreater(seen["moved"], 10)
+
+    async def test_who_wrote_before_is_asked_of_all_the_mail_whatever_the_range(self):
+        """Against the real clock, as that is what the first-time-sender rule reads, with the
+        range read from that same moment."""
+        now = datetime.now()
+        self.clock(now)
+        yesterday = datetime.combine(now.date() - timedelta(days=1), datetime.min.time()) \
+            + timedelta(hours=12)
+        stranger = "Acme Support <help@acme-support.example>"
+        server = await self.mailbox([Box("INBOX", "", [
+            (message("Welcome to Acme", ACME, "Hello."), 900),
+            (message("Your Acme account", ACME, "Your Acme account is in good order."), 20),
+            (message("Your Acme account", stranger, "Your Acme account is locked. Call us now."),
+             yesterday)])])
+        self.says = ["Your account is locked."]
+        said, _ = await self.ask("What did Acme say about my account yesterday?")
+        self.assertTrue(said.startswith("Your account is locked. That's from an email from "
+                                        "acme-support.example"), said)
+        self.assertTrue(said.endswith(mail.NEW_SENDER), said)
+        lookups = [command for command in server.commands if " FROM " in command]
+        self.assertTrue(lookups)
+        for command in lookups:
+            self.assertNotIn("SINCE", command)
+        server = await self.mailbox([Box("INBOX", "", [
+            (message("Welcome to Acme", ACME, "Hello."), 900),
+            (message("Your Acme account", ACME, "Your Acme account is in good order."),
+             yesterday)])])
+        self.model, self.says = [], ["It is in good order."]
+        said, _ = await self.ask("What did Acme say about my account yesterday?")
+        self.assertEqual(said.split(" That's")[0], "It is in good order.")
+        self.assertNotIn(mail.NEW_SENDER, said)
+
+    async def test_a_search_in_a_range_shows_nothing_0_5_0_hid(self):
+        """The floor tests' own mails, read through Online Accounts by a search for last week's:
+        exactly what those tests check the model is shown of each mail, those dated in it first,
+        so nothing 0.5.0 hid in any of them, as test_mail_differential has it."""
+        from tests.test_mail_differential import (floor_broken, index_text, old_read, online_read,
+                                                  report)
+        inside, outside = corpus_round_last_week()
+        await self.mailbox([Box("INBOX", "", [(message("Hello", ACME, "Hi."), 900),
+                                              *((as_sent(m), m["dated"])
+                                                for m in inside + outside)])])
+        with mock.patch.object(mail, "TRIED", 100), mock.patch.object(mail, "MAX_CHECKED", 100):
+            await self.ask("What did Acme send last week?")
+        shown = [model_read(self.read(call)) for call in range(len(self.model))]
+        reads = [online_read(m) for m in inside + outside]
+        first = {read for read in reads[:len(inside)] if read is not None}
+        self.assertEqual(set(shown[:len(first)]), first)
+        self.assertEqual(set(shown), {*(read for read in reads if read is not None), "Hello\nHi."})
+        broken = floor_broken([(m, old_read(m["subject"], index_text(m)), None, read)
+                               for m, read in zip(inside + outside, reads)])
+        if broken:
+            self.fail(report(broken, "pieces 0.5.0 hid that reach the model"))
+        self.assertGreater(sum(1 for m in inside if m["kind"] != "ordinary"), 5)
 
 
 if __name__ == "__main__":

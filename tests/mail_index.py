@@ -77,7 +77,8 @@ SAMPLE.sort(key=lambda mail: -mail["days_ago"])   # oldest first, as they came
 def build(root: Path, mails: list[dict], profile: str = "abcd1234.default") -> Path:
     """Writes the index of one profile under root and returns its path. A mail is a dict with
     subject, author and body, and optionally folder, marked (how Thunderbird marks that folder),
-    shown_as (the folder's name, where it differs from the end of its address), days_ago, id and
+    shown_as (the folder's name, where it differs from the end of its address), days_ago or
+    dated (a datetime in local time, which a test with a clock of its own gives), id and
     deleted. The order of the list is the order they reached this computer in, whatever date
     each one claims. Sender lines get the tail Thunderbird gives them."""
     path = Path(root) / profile / "global-messages-db.sqlite"
@@ -95,6 +96,8 @@ def build(root: Path, mails: list[dict], profile: str = "abcd1234.default") -> P
                        (folders[uri], uri, shown, mail.get("marked", ORDINARY)))
         days = mail.get("days_ago", 1)     # None: a mail with no date at all
         sent = None if days is None else int((time.time() - days * 86400) * 1e6)
+        if "dated" in mail:
+            sent = int(mail["dated"].timestamp() * 1e6)
         db.execute("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0)",
                    (number, folders[uri], number, number, sent,
                     mail.get("id", f"mail-{number}@example.org"), mail.get("deleted", 0)))

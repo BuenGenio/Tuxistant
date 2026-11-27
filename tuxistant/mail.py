@@ -24,6 +24,13 @@ a lie. Among mails that hold as many of the question's words, one from an addres
 wrote more than a week ago is read ahead of one from an address that didn't, and a newer sender
 is said with a warning. When a mail came is judged by the mails Thunderbird indexed around it, as
 the date on a mail is whatever its sender wrote.
+
+A question that says when the mail came, "What did my landlord say last week?", is searched as it
+was before any date was read, every word of it, by the same calls, and of the mails that search
+gives those that came then are read first, the rest after them in the order they had (see
+mail_dates and _then_first). In Thunderbird that goes by the date on the mail, as only it says which
+day it was written for, and through Online Accounts by when the server took the mail in. So a date
+read wrong only changes which mails are read first, never which are found.
 """
 import asyncio
 import bisect
@@ -38,7 +45,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
-from . import mail_floor
+from . import mail_dates, mail_floor
 from .gate import Speak
 from .knowledge import FILLER
 from .realtime import RealtimeError
@@ -1662,10 +1669,11 @@ async def _answer(question: str, mails: list[Mail], config, deadline: float) -> 
             if _sayable(note):
                 return "", f"{note} That's from {_source(mail)}.{care}"
             return note, f"{NOT_ENGLISH} {_source(mail)}.{care}"
-    if not mails[0].close:
+    closest = next((mail for mail in mails if mail.close), None)   # mails[0] with no range
+    if not closest:
         return "", NO_ANSWER
     return "", ("I found mail about that, but none of it clearly answers. The closest is "
-                f"{_source(mails[0])}.")
+                f"{_source(closest)}.")
 
 
 async def _found(stems: list[Term], deadline: float) -> list[Mail]:
@@ -1685,21 +1693,48 @@ async def _found(stems: list[Term], deadline: float) -> list[Mail]:
         raise RuntimeError(UNREADABLE) from None
 
 
+def _now() -> datetime:
+    """The clock a question's dates are read by. Tests set their own."""
+    return datetime.now()
+
+
+def _when(asked: str) -> mail_dates.Within | None:
+    """When the question says the mail came, read in it as it was asked, cut as clean() first
+    cuts it: clean() makes "<" and ">" spaces, and ">3 days ago" is not 3 days ago. A reading
+    that fails is no range: a range only puts some of the mails found first, and must never
+    cost the search."""
+    try:
+        return mail_dates.read(asked[:MAX_QUESTION_CHARS * 4], _now())
+    except Exception:
+        return None
+
+
+def _then_first(mails: list[Mail], within: mail_dates.Within | None) -> list[Mail]:
+    """The mails found, those that came within the range first and then the rest, each in the
+    order they were found. A mail came when its date says, in Thunderbird the one its sender
+    wrote and through Online Accounts the one the server took it in on (see goamail._kept)."""
+    if within is None:
+        return mails
+    return sorted(mails, key=lambda mail: not within.holds(mail.sent_on.timestamp() * 1e6))
+
+
 async def search(args: dict, config, session) -> dict:
     if config["mail_search"] is not True:   # "false" in a config file someone wrote by hand
         raise ValueError(OFF)
-    question = clean(str(args.get("question") or ""), MAX_QUESTION_CHARS)
+    asked = str(args.get("question") or "")
+    question = clean(asked, MAX_QUESTION_CHARS)
     stems = terms(question)
     if not stems:
         raise ValueError(NOT_CLEAR)
     if ASKS_FOR_ONE.search(question):
         return {"message": NO_CODES}
+    within = _when(asked)
     session.busy(LIMIT_S + WAIT_MARGIN_S)
     deadline = time.monotonic() + LIMIT_S
     timer = asyncio.get_running_loop().call_later(NOTICE_AFTER_S, session.notice,
                                                   Speak(LOOKING, config["voice"]))
     try:
-        mails = await _found(stems, deadline)
+        mails = _then_first(await _found(stems, deadline), within)
         if not mails:
             return {"message": NOTHING_FOUND}
         shown, said = await _answer(question, mails, config, deadline)

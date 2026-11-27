@@ -7,19 +7,21 @@ offered. What the real model says is in tools/eval_flows.py.
 import asyncio
 import hashlib
 import json
+import random
 import sqlite3
 import sys
 import tempfile
 import time
 import unicodedata
 import unittest
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tests.mail_index import ACCOUNT, NEVER, PROVIDER, SAMPLE, SENT, SENT_MAIL, build  # noqa: E402
-from tuxistant import mail, mail_floor, realtime, research, websearch  # noqa: E402
+from tuxistant import mail, mail_dates, mail_floor, realtime, research, websearch  # noqa: E402
 from tuxistant.config import DEFAULTS  # noqa: E402
 from tuxistant.gate import Session  # noqa: E402
 from tuxistant.realtime import RealtimeError  # noqa: E402
@@ -2519,6 +2521,477 @@ class Limits(Base):
         with mock.patch.object(mail, "_brain", mock.AsyncMock(side_effect=TimeoutError)), \
                 self.assertRaisesRegex(RealtimeError, mail.TOO_SLOW):
             await self.ask()
+
+
+# The clock the tests of a question that names a time read its dates by: Wednesday 11 March 2026,
+# in the morning, so last week is Monday 2 March to Sunday 8 March.
+WEDNESDAY = datetime(2026, 3, 11, 10, 0)
+
+
+def on(month: int, day: int, hour: int = 12, minute: int = 0) -> datetime:
+    return datetime(2026, month, day, hour, minute)
+
+
+def corpus_round_last_week(count: int = 28, seed: int = 11) -> tuple[list[dict], list[dict]]:
+    """(inside, outside): mails of the floor tests' corpus (test_mail_differential), all from
+    Acme, count of them dated last week by WEDNESDAY's clock, its first moment and its last
+    among them, and six more dated a minute either side of it and further out. Short ones, so
+    that one fetch through Online Accounts holds each whole, as the floor tests read them."""
+    from tests.test_mail_differential import corpus, index_text
+    short = [m for m in corpus() if len(f"{m['plain']}{m['html']}".encode()) < 2000
+             and len(index_text(m)) < 2000]
+    picked = random.Random(seed).sample(short, count + 6)
+    start, step = datetime(2026, 3, 2), (timedelta(days=7) - timedelta(minutes=1)) / (count - 1)
+    inside = [{**m, "dated": start + n * step} for n, m in enumerate(picked[:count])]
+    outside = [{**m, "dated": when} for m, when in zip(picked[count:], (
+        on(3, 1, 23, 59), on(3, 9, 0, 0), on(2, 20), on(3, 10), on(3, 11, 8), on(1, 5)))]
+    return inside, outside
+
+
+def model_read(content: str) -> str:
+    """What the model was shown of a mail, as test_mail_differential's reads give it: its
+    subject, a line end and its text."""
+    subject, body = content.split("=====")[2].split("\n\n", 1)
+    return subject.removeprefix("\nSubject: ") + "\n" + body.removesuffix("\n")
+
+
+# Phrases mail_dates reads into days that leave out the mail asked for, as its lists of words
+# don't hold the one that changes them, from a review of 0.11: (the question, when the mail asked
+# for came, by WEDNESDAY's clock). A range only says which mails are read first, so the mail asked
+# for is still found, after the mail of the days read.
+MISREAD = (
+    ("Did Acme write after Monday at 5pm?", on(3, 9, 18)),
+    ("Did Acme write last week but one?", on(2, 25)),
+    ("Did Acme write before 5 March inclusive?", on(3, 5)),
+    ("Did Acme write 3 days ago at most?", on(3, 10)),
+    ("Did Acme write a good week ago?", on(2, 28)),
+    ("Что прислал Acme приблизительно неделю назад?", on(3, 1)),
+    ("Что Acme прислал к 5 мая?", datetime(2025, 5, 3, 12)),
+    ("Did Acme say they might come on Friday?", on(3, 9)),
+    ("Did Acme reschedule the meeting on Friday?", on(3, 9)),
+    ("Did Acme answer yesterday's email?", on(3, 11, 8)),
+    ("Did Acme write before 12 March?", on(3, 2)),
+    ("What did Acme send in march madness?", on(2, 20)))
+ASKED_FOR = "the very mail asked for"
+
+
+def misread(question: str) -> datetime:
+    """A moment in the days a MISREAD question is read as, which the mail asked for is not."""
+    within = mail_dates.read(question, WEDNESDAY)
+    return (within.start or within.end - timedelta(days=1)) + timedelta(hours=12)
+
+
+def answering(test: unittest.TestCase, marker: str, answer: str) -> None:
+    """The model gives answer from a mail that holds marker, and NOTHING from any other."""
+    def request(_config, path, body=None):
+        test.model.append((path, body))
+        return reply(answer if marker in body["messages"][-1]["content"] else "NOTHING")
+
+    patcher = mock.patch.object(realtime, "_request", request)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
+def undated():
+    """No date read in any question, as in 0.9.0."""
+    return mock.patch.object(mail_dates, "read", lambda _question, _now: None)
+
+
+def came_then(within: mail_dates.Within | None, found: mail.Mail) -> bool:
+    return within is not None and within.holds(found.sent_on.timestamp() * 1e6)
+
+
+async def as_0_9_0(question: str) -> list[mail.Mail]:
+    """What 0.9.0's mail.search handed on to be read: these are its own lines, and _found, find
+    and goamail are its code still."""
+    return await mail._found(mail.terms(mail.clean(question, mail.MAX_QUESTION_CHARS)),
+                             time.monotonic() + mail.LIMIT_S)
+
+
+async def handed_on(test: unittest.TestCase, question: str) -> list[mail.Mail]:
+    """What mail.search hands on to be read, in the order it would read them."""
+    handed = []
+
+    async def kept(_question, mails, _config, _deadline):
+        handed.append(mails)
+        return "", "Nothing."
+
+    with mock.patch.object(mail, "_answer", kept):
+        await test.ask(question)
+    return handed[0] if handed else []
+
+
+BANK, BANK_RU = "Bank <info@bank.example>", "Банк <info@bank.example>"
+KNOWN = (ACME, BANK, BANK_RU)   # each wrote long before: DIFFERING's last sender never did
+# The mails of the differentials (Dated.test_the_mails_found_are_0_9_0_s_and_only_their_order_
+# differs, here and in test_goamail): (sender, subject, text, when it came), round WEDNESDAY's last
+# week and further out, some holding a word a question says when with, a weekday, a month or a
+# year, which 0.9.0 looks for as it looks for any other. Some hold "invoice" or "meeting" too.
+DIFFERING = (
+    (ACME, "Acme invoice", "Your Acme invoice for February.", on(2, 20)),
+    (ACME, "Acme news", "Hello from Acme.", on(3, 1, 23, 59)),
+    (ACME, "Acme news", "More from Acme.", on(3, 2, 0, 0)),
+    (ACME, "Acme: see you on Monday", "The Acme team meets you on Monday.", on(3, 4)),
+    (ACME, "Acme invoice", "The invoice for the meeting.", on(3, 5)),
+    (ACME, "Acme Friday offer", "Friday offers at Acme.", on(3, 6)),
+    (ACME, "Acme invoice", "Your Acme invoice for March.", on(3, 9, 18)),
+    (ACME, "Acme meeting on Friday", "The Acme meeting is on Friday.", on(3, 10)),
+    (ACME, "Acme news, last week", "Last week at Acme.", on(3, 11, 8)),
+    (ACME, "Acme December statement", "Your December statement from Acme.",
+     datetime(2025, 12, 5, 12)),
+    (ACME, "Acme in May", "Acme news for May.", datetime(2025, 5, 5, 12)),
+    (ACME, "Acme 2025 review", "Your year at Acme in 2025.", datetime(2026, 1, 5, 12)),
+    (BANK, "Bank statement", "Your bank statement is ready.", on(3, 3)),
+    (BANK, "The bank on Monday", "The bank is closed on Monday.", on(3, 8)),
+    (BANK, "Bank invoice", "Your bank invoice.", on(2, 25)),
+    (BANK, "Bank meeting", "The bank meeting on Friday.", on(3, 9, 0, 0)),
+    (BANK_RU, "Банк: выписка", "Банк: ваша выписка за март готова.", on(3, 4)),
+    (BANK_RU, "Банк: в понедельник", "Банк не работает в понедельник.", on(3, 10)),
+    (BANK_RU, "Банк: в мае", "Банк: новости мая.", datetime(2025, 5, 7, 12)),
+    (BANK_RU, "Банк: виписка", "Банк: ваша виписка за березень.", on(3, 5)),
+    (BANK_RU, "Банк: у травні", "Банк: новини травня.", datetime(2025, 5, 20, 12)),
+    ("Acme Support <help@acme-support.example>", "Your Acme invoice",
+     "Your Acme invoice is overdue. Call us.", on(3, 10, 9)))
+PHRASES = ("today", "yesterday", "the day before yesterday", "this week", "last week",
+           "this month", "last month", "this year", "last year", "in March", "in February",
+           "in December", "in May", "in May 2025", "in 2025", "on Monday", "on Tuesday",
+           "on Friday", "on 5 March", "on March 4th", "3 days ago", "a week ago", "two weeks ago",
+           "since Monday", "since last week", "since May", "before 5 March", "before May",
+           "after Monday", "after 5 March")
+ASKED_HOW = ("What did {} send {}?", "Did {} write about the invoice {}?",
+             "What did {} say about the meeting {}?")
+IN_OTHER_TONGUES = (
+    "Что прислал банк вчера?", "Что писал банк на прошлой неделе?", "Что прислал банк в мае?",
+    "Что прислал банк в понедельник?", "Что прислал банк 5 марта?",
+    "Что прислал банк 3 дня назад?", "Банк писал с понедельника?", "Що надіслав банк учора?",
+    "Що надіслав банк минулого тижня?", "Що надіслав банк у травні?",
+    "Що надіслав банк у понеділок?", "Що надіслав банк 5 березня?", "Банк писав з травня?")
+LEFT_ALONE = ("What did Acme send on Friday last week?", "Did Acme email me two or three days ago?",
+              "What has Acme sent since 3 days ago?", "What did Acme send on Monday-Tuesday?",
+              "Will Acme write on Monday?", "When is my Acme meeting on Friday?",
+              "Did Acme write >3 days ago?", "What did Acme send?",
+              "Что прислал банк с 1 до 5 мая?")
+
+
+def asked_when() -> list[str]:
+    """The differential's questions: each kind of phrase read, those read wrong (MISREAD) and
+    some left alone, in English, Russian and Ukrainian."""
+    return [*(asked.format(who, phrase) for asked in ASKED_HOW for who in ("Acme", "the bank")
+              for phrase in PHRASES),
+            *IN_OTHER_TONGUES, *(question for question, _ in MISREAD), *LEFT_ALONE]
+
+
+class Dated(Base):
+    """A question that says when the mail came, read by a clock of the test's own."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock(WEDNESDAY)
+
+    def clock(self, now: datetime) -> None:
+        patcher = mock.patch.object(mail, "_now", lambda: now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def shown(self, question: str) -> list[str]:
+        """The subject of every mail the model was shown, with every candidate read."""
+        with mock.patch.object(mail, "TRIED", 100), mock.patch.object(mail, "MAX_CHECKED", 100), \
+                mock.patch.object(mail, "CHECKED", 100):
+            await self.ask(question)
+        return [model_read(self.read(call)).split("\n", 1)[0] for call in range(len(self.model))]
+
+    async def test_last_week_reads_last_weeks_mail_before_a_newer_or_an_older_one(self):
+        rent = {"author": "Marta <marta@flats.example>", "subject": "Rent"}
+        self.index({**rent, "dated": on(2, 20), "id": "feb@x",
+                    "body": "The rent stays at 1,200 pounds."},
+                   {**rent, "dated": on(3, 4), "id": "last-week@x",
+                    "body": "The rent goes up to 1,250 pounds in April."},
+                   {**rent, "dated": on(3, 10), "id": "this-week@x",
+                    "body": "Thanks for the rent for March."})
+        self.says = ["It goes up to 1,250 pounds in April."]
+        said, _ = await self.ask("What did my landlord say about the rent last week?")
+        self.assertTrue(said.startswith("It goes up to 1,250 pounds in April. That's from an email "
+                                        "from flats.example on Wednesday 4 March"), said)
+        self.assertEqual(len(self.model), 1)
+        self.assertIn("1,250 pounds in April", self.read())
+
+    async def test_each_kind_of_range_reads_the_mail_dated_in_it_first(self):
+        """Then the rest, in the order the same question had with no date read, as in 0.9.0."""
+        dates = {"Sunday 1 March": on(3, 1, 23, 59), "Monday 2 March": on(3, 2, 0, 0),
+                 "Friday 6 March": on(3, 6), "Sunday 8 March": on(3, 8, 23, 59),
+                 "Monday 9 March": on(3, 9, 0, 0), "Tuesday 10 March": on(3, 10),
+                 "Wednesday 11 March": on(3, 11, 8), "Friday 20 February": on(2, 20),
+                 "Monday 5 May 2025": datetime(2025, 5, 5, 12)}
+        self.index(*({"author": ACME, "subject": f"Acme news, {day}", "dated": when,
+                      "id": f"{n}@acme.example", "body": "Hello from Acme."}
+                     for n, (day, when) in enumerate(dates.items())), strangers=True)
+        for question, wanted in (
+                ("What did Acme send last week?",
+                 ["Monday 2 March", "Friday 6 March", "Sunday 8 March"]),
+                ("What did Acme send yesterday?", ["Tuesday 10 March"]),
+                ("What did Acme send today?", ["Wednesday 11 March"]),
+                ("What did Acme send on Friday?", ["Friday 6 March"]),
+                ("What did Acme send since Monday?",
+                 ["Monday 9 March", "Tuesday 10 March", "Wednesday 11 March"]),
+                ("What did Acme send before March?", ["Friday 20 February", "Monday 5 May 2025"]),
+                ("What did Acme send in May?", ["Monday 5 May 2025"]),
+                ("What did Acme send in 2025?", ["Monday 5 May 2025"])):
+            self.model = []
+            shown, first = await self.shown(question), [f"Acme news, {day}" for day in wanted]
+            self.model = []
+            with undated():
+                plain = await self.shown(question)
+            self.assertEqual(sorted(shown[:len(first)]), sorted(first), question)
+            self.assertEqual(shown[len(first):], [one for one in plain if one not in first])
+
+    async def test_with_nothing_in_the_range_the_mails_are_read_as_with_no_range(self):
+        self.index({**PASSPORT, "dated": on(2, 20)}, {**PASSPORT, "id": "two@x", "dated": on(3, 10),
+                                                      "subject": "Your passport application"})
+        plain = await self.ask("Did I apply to renew my passport?")
+        shown = [model_read(self.read(call)) for call in range(len(self.model))]
+        self.assertEqual(len(shown), 2)
+        for question in ("Did I apply to renew my passport last week?",
+                         "Did I apply to renew my passport in 2024?"):
+            self.model = []
+            self.assertEqual(await self.ask(question), plain, question)
+            self.assertEqual([model_read(self.read(call)) for call in range(len(self.model))],
+                             shown, question)
+
+    async def test_a_phrase_read_wrong_still_finds_the_mail_asked_for(self):
+        """The mail of the days read is read first, and then the one asked for (MISREAD)."""
+        answering(self, ASKED_FOR, "Here it is.")
+        for question, wanted in MISREAD:
+            with self.subTest(question):
+                within, decoy = mail_dates.read(question, WEDNESDAY), misread(question)
+                self.assertTrue(within.holds(decoy.timestamp() * 1e6))
+                self.assertFalse(within.holds(wanted.timestamp() * 1e6), "this one is read right")
+                self.index({"author": ACME, "subject": "Acme", "dated": decoy, "id": "decoy@x",
+                            "body": "Acme here, about something else."},
+                           {"author": ACME, "subject": "Acme", "dated": wanted, "id": "wanted@x",
+                            "body": f"Acme here, with {ASKED_FOR}."})
+                self.model = []
+                said, _ = await self.ask(question)
+                self.assertTrue(said.startswith("Here it is. That's from an email from "
+                                                f"acme.example on {mail._day(wanted)}."), said)
+                self.assertIn("something else", self.read(0))
+
+    async def test_a_mail_read_first_for_its_date_is_no_closest_mail_that_holds_less(self):
+        """With no answer, the closest named is the first mail holding most of the words, from
+        whatever day, as it was with no range."""
+        self.index({"author": ACME, "subject": "Acme news", "dated": on(3, 4),
+                    "body": "Hello from Acme."},
+                   {"author": ACME, "subject": "Your Acme parcel", "dated": on(2, 20),
+                    "body": "Your Acme parcel is on its way."})
+        said, _ = await self.ask("Did Acme write about my parcel last week?")
+        self.assertEqual(said, "I found mail about that, but none of it clearly answers. The "
+                               f"closest is an email from acme.example on {mail._day(on(2, 20))}.")
+        self.assertIn("Hello from Acme", self.read(0))
+
+    async def test_a_sign_touching_the_phrase_counts_though_the_question_is_cleaned(self):
+        """clean() makes "<" and ">" spaces, and ">3 days ago" is not 3 days ago, so a date is
+        read in the question as it was asked."""
+        self.index({"author": ACME, "subject": "Acme news", "dated": on(3, 8),
+                    "body": "Hello from Acme on the 8th."},
+                   {"author": ACME, "subject": "Acme news", "dated": on(3, 10),
+                    "body": "Hello from Acme on the 10th."})
+        for question, first in (("Did Acme write >3 days ago?", "10th"),
+                                ("Did Acme write &gt;3 days ago?", "10th"),
+                                ("Did Acme write <3 days ago?", "10th"),
+                                ("Did Acme write 3 days ago?", "8th")):
+            self.model = []
+            await self.ask(question)
+            self.assertIn(f"on the {first}", self.read(0), question)
+
+    async def test_a_question_is_read_for_a_date_only_as_far_as_clean_first_cuts_it(self):
+        """That is its first 800 characters, so a long one is read no further than it is
+        cleaned."""
+        self.index({"author": ACME, "subject": "Acme news", "dated": on(3, 8),
+                    "body": "Hello from Acme on the 8th."},
+                   {"author": ACME, "subject": "Acme news", "dated": on(3, 10),
+                    "body": "Hello from Acme on the 10th."})
+        asked, phrase = "Did Acme write", " 3 days ago?"
+        for gap, first in ((mail.MAX_QUESTION_CHARS * 4 - len(asked) - len(phrase), "8th"),
+                           (mail.MAX_QUESTION_CHARS * 4 - len(asked) - 4, "10th")):
+            self.model = []
+            await self.ask(asked + " " * gap + phrase)
+            self.assertIn(f"on the {first}", self.read(0), gap)
+
+    async def test_a_reading_that_fails_reads_the_mails_as_0_9_0_did(self):
+        self.index({"author": ACME, "subject": "Acme news", "dated": on(3, 8),
+                    "body": "Hello from Acme on the 8th."},
+                   {"author": ACME, "subject": "Acme news", "dated": on(3, 10),
+                    "body": "Hello from Acme on the 10th."})
+        with undated():
+            plain = await self.ask("Did Acme write 3 days ago?")
+        shown = [model_read(self.read(call)) for call in range(len(self.model))]
+        self.model = []
+        with mock.patch.object(mail_dates, "read", side_effect=ValueError("year is out of range")):
+            self.assertEqual(await self.ask("Did Acme write 3 days ago?"), plain)
+        self.assertEqual([model_read(self.read(call)) for call in range(len(self.model))], shown)
+        self.assertIn("on the 10th", shown[0])
+
+    async def test_the_words_that_said_when_are_looked_for_as_0_9_0_looked_for_them(self):
+        """Monday's mail needn't say Monday, and is read first, and a mail that does, from another
+        day, is found as in 0.9.0, and read after it."""
+        self.index({"author": ACME, "subject": "Your Acme order", "dated": on(3, 9),
+                    "body": "Your order has shipped."},
+                   {"author": ACME, "subject": "Acme on Monday", "dated": on(3, 10),
+                    "body": "See you on Monday at the Acme shop."})
+        found, real = [], mail.find
+
+        def recorded(stems):
+            found.append([term.stem for term in stems])
+            return real(stems)
+
+        with mock.patch.object(mail, "find", recorded):
+            await self.ask("What did Acme send on Monday?")
+            shown = [model_read(self.read(call)) for call in range(len(self.model))]
+            self.model = []
+            with undated():
+                await self.ask("What did Acme send on Monday?")
+        plain = [model_read(self.read(call)) for call in range(len(self.model))]
+        self.assertEqual(found, [["acme", "monda"]] * 2)
+        self.assertIn("See you on Monday", plain[0])
+        self.assertEqual(shown, [plain[1], plain[0], *plain[2:]])
+        self.assertIn("Your order has shipped.", shown[0])
+
+    async def test_the_mails_found_are_0_9_0_s_and_only_their_order_differs(self):
+        """For every question, read, read wrong or left alone, search hands on to be read just
+        the mails 0.9.0's search found, each as often, those dated in the range first and the
+        rest after them, each in 0.9.0's order. 0.9.0's own search words are looked for."""
+        build(self.home, [*({"author": author, "subject": "Hello", "days_ago": 900,
+                              "body": "Hello."} for author in KNOWN),
+                          *({"author": author, "subject": subject, "body": body, "dated": when}
+                            for author, subject, body, when in DIFFERING)])
+        searched, real, seen = [], mail.find, Counter()
+
+        def recorded(stems, *more, **ranged):
+            searched.append([term.stem for term in stems])
+            return real(stems, *more, **ranged)
+
+        for question in asked_when():
+            with self.subTest(question):
+                old = await as_0_9_0(question)
+                with mock.patch.object(mail, "find", recorded):
+                    new = await handed_on(self, question)
+                self.assertCountEqual(new, old, "the mails found")
+                self.assertEqual(searched[-1], [term.stem for term in mail.terms(
+                    mail.clean(question, mail.MAX_QUESTION_CHARS))])
+                within = mail_dates.read(question, WEDNESDAY)
+                then = [found for found in old if came_then(within, found)]
+                self.assertEqual(new[:len(then)], then, "those from then first")
+                self.assertEqual(new[len(then):],
+                                 [found for found in old if not came_then(within, found)])
+                seen.update(read=within is not None, moved=new != old,
+                            unfound=within is not None and any(
+                                within.holds(when.timestamp() * 1e6) for *_, when in DIFFERING)
+                            and not then)
+        self.assertEqual(len(asked_when()), 214)
+        self.assertGreater(seen["read"], 200)
+        self.assertGreater(seen["moved"], 120)
+        # among them questions whose mail from then 0.9.0 doesn't find, and that isn't found now
+        self.assertGreater(seen["unfound"], 30)
+
+    async def test_a_question_that_names_no_time_or_only_a_time_is_searched_as_before(self):
+        self.index({"author": ACME, "subject": "Monday delivery", "dated": on(2, 20),
+                    "body": "Your Acme parcel comes on Monday."},
+                   {"author": ACME, "subject": "Thanks", "dated": on(3, 9), "body": "Thanks."})
+        for question in ("What did I get on Monday?", "Will my parcel come on Monday?"):
+            self.model = []
+            self.says = ["On Monday."]
+            said, _ = await self.ask(question)
+            self.assertTrue(said.startswith("On Monday. That's from an email from acme.example on "
+                                            "Friday 20 February"), (question, said))
+
+    async def test_a_date_that_may_be_when_something_happens_is_searched_as_before(self):
+        """The booking for Friday's flight came weeks before, and a name in -ed, as "United",
+        doesn't make the question one about the past."""
+        self.index({"author": "United <receipts@united.example>", "dated": on(2, 20),
+                    "subject": "Your United flight on Friday 13 March",
+                    "body": "Your United flight to Lisbon leaves on Friday 13 March at 9:40."})
+        self.says = ["It leaves at 9:40."]
+        said, told = await self.ask("When is my United flight on Friday?")
+        self.assertTrue(said.startswith("It leaves at 9:40. That's from an email from "
+                                        "united.example on Friday 20 February"), (said, told))
+
+    async def test_what_could_be_read_two_ways_is_searched_as_before(self):
+        """"Since 3 days ago" could be that day or since it, and "с понедельника до среды" may or
+        may not take in Wednesday."""
+        self.index({"author": ACME, "subject": "Acme news", "dated": on(2, 1), "id": "feb@x",
+                    "body": "Hello from Acme in February."},
+                   {"author": ACME, "subject": "Acme news", "dated": on(3, 10), "id": "mar@x",
+                    "body": "Hello from Acme in March."})
+        self.says = ["Hello."]
+        said, told = await self.ask("What has Acme sent since 3 days ago?")
+        self.assertTrue(said.startswith("Hello. That's from an email from acme.example on Tuesday "
+                                        "10 March"), (said, told))
+        bank = "Банк <info@bank.example>"
+        self.index({"author": bank, "subject": "Банк: выписка", "dated": on(3, 11, 9),
+                    "body": "Банк: ваша выписка готова."})
+        self.clock(datetime(2026, 3, 13, 10))
+        self.says = ["Your statement is ready."]
+        said, told = await self.ask("Что прислал банк с понедельника до среды?")
+        self.assertTrue(said.startswith("Your statement is ready. That's from an email from "
+                                        "bank.example on Wednesday 11 March"), (said, told))
+        self.index({"author": bank, "subject": "Банк: апрельское письмо",
+                    "dated": datetime(2025, 4, 20, 12), "id": "apr@x", "body": "Банк: апрель."},
+                   {"author": bank, "subject": "Банк: майское письмо",
+                    "dated": datetime(2025, 5, 5, 12), "id": "may@x", "body": "Банк: май."})
+        self.clock(WEDNESDAY)
+        self.model = []
+        self.assertIn("Банк: майское письмо", await self.shown("Что прислал банк с 1 до 5 мая?"))
+
+    async def test_a_first_time_sender_in_the_range_is_still_said_to_be_one(self):
+        """Who wrote before goes by all the mail, as it did: a sender who first wrote long before
+        the range is known, and one whose first mail is in it is not. Against the real clock, as
+        that is what the first-time-sender rule reads, with the range read from that same moment."""
+        now = datetime.now()
+        self.clock(now)
+        yesterday = datetime.combine(now.date() - timedelta(days=1), datetime.min.time()) \
+            + timedelta(hours=12)
+        stranger = "Acme Support <help@acme-support.example>"
+        build(self.home, [
+            {"author": ACME, "subject": "Welcome to Acme", "days_ago": 900, "body": "Hello."},
+            {"author": ACME, "subject": "Your Acme account", "days_ago": 20, "id": "old@x",
+             "body": "Your Acme account is in good order."},
+            {"author": stranger, "subject": "Your Acme account", "dated": yesterday, "id": "new@x",
+             "body": "Your Acme account is locked. Call us now."}])
+        self.says = ["Your account is locked."]
+        said, _ = await self.ask("What did Acme say about my account yesterday?")
+        self.assertTrue(said.startswith("Your account is locked. That's from an email from "
+                                        "acme-support.example"), said)
+        self.assertTrue(said.endswith(mail.NEW_SENDER), said)
+        build(self.home, [
+            {"author": ACME, "subject": "Welcome to Acme", "days_ago": 900, "body": "Hello."},
+            {"author": ACME, "subject": "Your Acme account", "dated": yesterday, "id": "new@x",
+             "body": "Your Acme account is in good order."}])
+        self.says = ["It is in good order."]
+        said, _ = await self.ask("What did Acme say about my account yesterday?")
+        self.assertEqual(said.split(" That's")[0], "It is in good order.")
+        self.assertNotIn(mail.NEW_SENDER, said)
+
+    async def test_a_search_in_a_range_shows_nothing_0_5_0_hid(self):
+        """The floor tests' own mails, read by a search for last week's: exactly what those tests
+        check the model is shown of each mail, those dated in it first, so nothing 0.5.0 hid in
+        any of them, as test_mail_differential has it."""
+        from tests.test_mail_differential import floor_broken, index_text, old_read, report
+        from tests.test_mail_differential import thunderbird_read
+        inside, outside = corpus_round_last_week()
+        self.index(*({"author": ACME, "subject": m["subject"], "body": index_text(m),
+                      "dated": m["dated"], "id": f"{n}@acme.example"}
+                     for n, m in enumerate(inside + outside)))
+        with mock.patch.object(mail, "TRIED", 100), mock.patch.object(mail, "MAX_CHECKED", 100):
+            await self.ask("What did Acme send last week?")
+        shown = [model_read(self.read(call)) for call in range(len(self.model))]
+        reads = [thunderbird_read(m["subject"], index_text(m)) for m in inside + outside]
+        first = set(reads[:len(inside)])    # a mail of the same text twice is read once
+        self.assertEqual(set(shown[:len(first)]), first)
+        self.assertEqual(set(shown), {*reads, "Hello\nHello."})    # and Acme's first mail, too
+        broken = floor_broken([(m, old_read(m["subject"], index_text(m)), read)
+                               for m, read in zip(inside + outside, reads)])
+        if broken:
+            self.fail(report(broken, "pieces 0.5.0 hid that reach the model"))
+        self.assertGreater(sum(1 for m in inside if m["kind"] != "ordinary"), 5)
 
 
 class AsASkill(Base):

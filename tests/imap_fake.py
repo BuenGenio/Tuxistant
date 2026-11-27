@@ -74,9 +74,11 @@ class Box:
         for raw, days_ago in mails:
             self.add(raw, days_ago)
 
-    def add(self, raw: bytes, days_ago: float = 1) -> None:
-        """days_ago is when the server took it in: its INTERNALDATE."""
-        when = datetime.now(timezone.utc) - timedelta(days=days_ago)
+    def add(self, raw: bytes, days_ago: float | datetime = 1) -> None:
+        """days_ago is when the server took it in: its INTERNALDATE. Or a datetime, in local time
+        if it has no zone, which a test with a clock of its own gives."""
+        when = days_ago.astimezone(timezone.utc) if isinstance(days_ago, datetime) else \
+            datetime.now(timezone.utc) - timedelta(days=days_ago)
         self.mails.append((len(self.mails) + 1, raw, when))
 
 
@@ -292,9 +294,10 @@ class Session:
         if key == "ALL":
             return True
         value = tokens.pop(0)
-        if key == "BEFORE":
+        if key in ("BEFORE", "SINCE"):     # by the day of its INTERNALDATE, as RFC 3501 has it
             day, month, year = value.split("-")
-            return when.date() < datetime(int(year), MONTHS.index(month) + 1, int(day)).date()
+            asked = datetime(int(year), MONTHS.index(month) + 1, int(day)).date()
+            return when.date() < asked if key == "BEFORE" else when.date() >= asked
         if key == "UID":
             return str(uid) in value.split(",")
         haystack = _text_of(raw, key == "TEXT") if key in ("TEXT", "BODY") else _header(
