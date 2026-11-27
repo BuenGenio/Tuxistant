@@ -2,6 +2,14 @@
 
 ## Not yet released
 
+Mail search reads first the mail from when a question says it came, such as "last week".
+
+One change reaches what 0.10.0 already did:
+
+- Mail search: a question that says when the mail came, such as "What did my landlord say about the rent last week?", reads the mail from then first, where 0.10.0 took no notice of "last week" beyond preferring newer mail. The search is exactly 0.10.0's, with every word of the question, "Monday" or "December" among them, and the same calls to Thunderbird's index or the same IMAP `SEARCH` and `FETCH` to the account's server, so every question finds just the mails it found in 0.10.0. The date only moves those of them from then ahead of the rest, which keep 0.10.0's order; with none from then, the mail is read as in 0.10.0, each said with its date as before. It reads today, yesterday, this or last week, month or year, in a month or a year, on a weekday or a date, so many days or weeks ago, and since, before or after one of those, in English, Russian and Ukrainian, as whole days in your time zone, with a week from Monday. A month or a date without a year is the last one that has begun, so in November "in December" is last December, and a weekday is the last one before today. In Thunderbird the mail from then is the mail dated then; through Online Accounts it is the mail the server took in then, by the `INTERNALDATE` fetched with it, and the server is never told the days. A date never finds more than 0.10.0 found either, so mail from then behind more newer mail about the same thing isn't read. A question that looks ahead, "Will my parcel come on Monday?", one not about the past whose date could be when something happens, "When is my flight in December?" or "When is my United flight on Friday?", and a phrase with punctuation, a second time, one of a list of joining words, numbers or hedges next to it, or in the present perfect, such as "since 3 days ago", "Monday-Tuesday", "on Friday last week", "two or three days ago" or "Has the council written since May?", have no mail put first. Those are lists of words, so a word they don't hold gets through and the phrase is read wrong: "after Monday at 5pm" is read from Tuesday, "last week but one" as last week. Then the wrong days' mail is read first and the mail asked for after it, and as at most three mails are read, three from those days can keep it from being read. Codes and passwords are hidden as before, and whether a sender wrote before is still worked out from all the mail, not only the mail from then. Not yet tried on a real desktop.
+
+After updating, restart the daemon with `systemctl --user restart tuxistant`, or log out and back in. The extension is unchanged.
+
 ## 0.10.0, a preview
 
 A preview, published as a GitHub prerelease. 0.5.0 stays the stable release and what the website offers.
