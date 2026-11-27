@@ -1,8 +1,14 @@
 # Changelog
 
-## Not yet released
+## 0.11.0, a preview
 
-Mail search reads first the mail from when a question says it came, such as "last week".
+A preview, published as a GitHub prerelease. 0.5.0 stays the stable release and what the website offers.
+
+A small release: 0.10.0 with one change. A question about your mail that says when the mail came, such as "What did my landlord say about the rent last week?", reads the mail from then first, where 0.10.0 took no notice of "last week" beyond preferring newer mail. The search itself is 0.10.0's, every word of the question and the same calls, so a date never hides a mail that search finds and never brings in one it doesn't: it changes only the order the mails found are read in, and so, as at most three are read, which of them are. Nothing else in what Tux does has changed.
+
+It hasn't been tried on a real desktop. It has only run in tests, with a made-up Thunderbird index and a made-up mail server whose mails are dated on fixed days, a clock of the tests' own and a stand-in for the model. Whether the model hands mail search the words that say when, as the tool asks it to pass on the question in your words, hasn't been measured. Only a short list of phrases is read, in English, Russian and Ukrainian, and a phrase read wrong has the wrong days' mail read first. Check 16 under "Check on the real desktop" in docs/ROADMAP.md is the first real run. Nothing 0.7.0 added has been tried on a real desktop, a real Online Accounts account or a real server yet either: see 0.7.0 below.
+
+The rest changes only the docs, the tests and the website's list of releases. docs/ROADMAP.md lists what a date in a mail question doesn't do, among them that each phrase is read only on its own, that a phrase read wrong, such as "after Monday at 5pm", which is read from Tuesday, has the wrong days' mail read first, that a date never widens the search, and that in Thunderbird the date is the one its sender wrote, so a mail can be dated to be read first. docs/CONTRACT.md says which phrases are read and how, docs/SECURITY.md what a sender's date can and can't do, and docs/TESTING.md how the tests keep off the real clock and how they check, against the search 0.9.0 and 0.10.0 make, that every question finds the same mails.
 
 One change reaches what 0.10.0 already did:
 

@@ -761,6 +761,19 @@ class BuiltSite(unittest.TestCase):
                 with self.subTest(version=version, code=code):
                     self.assertIn(word, label[code].casefold())
 
+    def test_the_mail_dates_chip_says_the_date_is_read_in_english_on_the_other_pages(self):
+        """0.11.0 reads when the mail came in English, Russian and Ukrainian, and in none of
+        the site's other languages, so on their pages its chip says the date is read in English,
+        rather than promise that one said in the reader's own language does something."""
+        english = {"es": "inglés", "pt": "inglês", "zh": "英语", "ar": "الإنجليزية"}
+        self.assertEqual({"en", *english}, set(self.build.load_languages()))
+        history = json.loads((ROOT / "website/src/releases.json").read_text())["history"]
+        label, = (feature["label"] for entry in history if entry["version"] == "0.11.0"
+                  for feature in entry["features"] if feature["icon"] == "mail")
+        for code, word in english.items():
+            with self.subTest(code=code):
+                self.assertIn(word, label[code])
+
     def test_a_slip_in_the_chips_stops_the_build(self):
         languages = self.build.load_languages()
         releases = json.loads((ROOT / "website/src/releases.json").read_text())

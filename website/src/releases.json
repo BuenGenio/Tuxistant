@@ -15,11 +15,20 @@
     "url": null
   },
   "preview": {
-    "version": "0.10.0",
-    "url": "https://github.com/BuenGenio/Tuxistant/archive/refs/tags/v0.10.0.tar.gz",
-    "page": "https://github.com/BuenGenio/Tuxistant/releases/tag/v0.10.0"
+    "version": "0.11.0",
+    "url": "https://github.com/BuenGenio/Tuxistant/archive/refs/tags/v0.11.0.tar.gz",
+    "page": "https://github.com/BuenGenio/Tuxistant/releases/tag/v0.11.0"
   },
   "history": [
+    {
+      "version": "0.11.0",
+      "date": "2026-11-29",
+      "channel": "preview",
+      "page": "https://github.com/BuenGenio/Tuxistant/releases/tag/v0.11.0",
+      "features": [
+        {"icon": "mail", "label": {"en": "Mail from when you say is read first", "es": "Fecha en inglés: lee antes ese correo", "pt": "Data em inglês ordena busca nos e-mails", "zh": "先读你用英语说的那段时间的邮件", "ar": "وقت تذكره بالإنجليزية: البريد منه أولاً"}}
+      ]
+    },
     {
       "version": "0.10.0",
       "date": "2026-11-27",
