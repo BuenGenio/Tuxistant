@@ -315,6 +315,36 @@ class Reading(unittest.TestCase):
                                        ("Did Acme or the bank write on Monday?", monday)):
             self.assertEqual(self.read(question), (start, end), question)
 
+    def test_days_ruled_out_leave_the_question_alone(self):
+        """"Apart from yesterday" asks for any mail but yesterday's, so yesterday's isn't read
+        first. Each word that rules days out has a question here, and with it taken out, the
+        same question is read."""
+        questions = (
+            ("What did Acme send apart from yesterday?", "What did Acme send yesterday?"),
+            ("What did Acme send aside from last week?", "What did Acme send last week?"),
+            ("Did Acme write anything but last week?", "Did Acme write anything last week?"),
+            ("Did Acme write anything except yesterday?", "Did Acme write anything yesterday?"),
+            ("What did Acme send excluding last week?", "What did Acme send last week?"),
+            ("What did Acme send besides yesterday?", "What did Acme send yesterday?"),
+            ("Did Acme write, not counting yesterday?", "Did Acme write yesterday?"),
+            ("Что прислал банк кроме вчера?", "Что прислал банк вчера?"),
+            ("Что прислал банк помимо вчера?", "Что прислал банк вчера?"),
+            ("Что прислал банк за исключением вчера?", "Что прислал банк вчера?"),
+            ("Что прислал банк, не считая вчера?", "Что прислал банк вчера?"),
+            ("Що надіслав банк крім учора?", "Що надіслав банк учора?"),
+            ("Що надіслав банк окрім учора?", "Що надіслав банк учора?"),
+            ("Що надіслав банк за винятком учора?", "Що надіслав банк учора?"),
+            ("Що надіслав банк, не рахуючи учора?", "Що надіслав банк учора?"))
+        said = {word for ruled_out, _ in questions for word in mail_dates.Words(ruled_out).text}
+        self.assertLessEqual(mail_dates.EXCLUDING | mail_dates.APART, said)
+        for ruled_out, plain in questions:
+            with self.subTest(ruled_out):
+                self.assertIsNone(self.read(ruled_out))
+                self.assertIsNotNone(self.read(plain))
+        # "from" alone ties the phrase to the mail: "emails from last week".
+        self.assertEqual(self.read("Any emails from last week?"),
+                         days((2026, 3, 2), (2026, 3, 9)))
+
     def test_a_date_to_come_is_no_date_a_mail_came(self):
         """A year still to come, or a date this year that hasn't come, is a date in the mail."""
         for question in ("Did Acme write about the trip in 2027?",

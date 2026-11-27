@@ -19,10 +19,10 @@ before any of this. So the phrase has to stand on its own (_alone): no other wor
 anywhere in the question ("on Friday last week", "the Week 12 report", "What did May send on
 Monday?"), nothing but spaces round its words ("Monday-Tuesday", "March 1-5", "Monday.com", "May 5,
 2025"), but for the question's own last stop, and none of the words next to it that would make it
-one end of a range, a guess, a day counted from it or what a thing is for ("two or three days
-ago", "until Friday", "about a week ago", "since 3 days ago", "the bill for last month", "с 1 до 5
-мая"). Those are lists of words, so a word they don't hold gets through: "after Monday at 5pm"
-is read from Tuesday, "last week but one" as last week.
+one end of a range, a guess, a day counted from it, what a thing is for or days ruled out ("two or
+three days ago", "until Friday", "about a week ago", "since 3 days ago", "the bill for last month",
+"apart from yesterday", "с 1 до 5 мая"). Those are lists of words, so a word they don't hold gets
+through: "after Monday at 5pm" is read from Tuesday, "last week but one" as last week.
 
 The same words can say when something happens rather than when the mail about it came: "When is
 my flight in December?", "Will the parcel come on Monday?", "What have I booked on Friday?". So
@@ -139,13 +139,19 @@ JOINING = frozenset("to until till til through thru and or nor between versus vs
 HEDGES = frozenset("about around round roughly approximately approx circa almost nearly maybe "
                    "perhaps probably like some примерно приблизно около почти где то майже десь "
                    "близько біля".split())
+# Just before the phrase, these rule its days out, so their mail is the mail not asked for:
+# "anything but last week", "except yesterday", "кроме вчера", "за исключением вчера", "окрім
+# учора", "не рахуючи учора". So does "from" after one of APART: "apart from yesterday".
+EXCLUDING = frozenset("except excluding besides but counting кроме помимо исключением считая крім "
+                      "окрім винятком рахуючи".split())
+APART = frozenset(("apart", "aside"))
 # Just before the phrase, these also count from the day it names ("since 3 days ago", "after a
 # week ago"), or make it what a thing is for or about ("the bill for last month", "договор от 5
 # мая", "What did Acme say about yesterday?").
-NOT_BEFORE = JOINING | HEDGES | SINCE | BEFORE | AFTER | frozenset(
-    "the for of by than not except excluding besides least most over under within as за про о об "
-    "кроме крім не чем ніж чим более менее больше меньше свыше минимум максимум понад більше менше "
-    "щонайменше щонайбільше мінімум".split())
+NOT_BEFORE = JOINING | HEDGES | SINCE | BEFORE | AFTER | EXCLUDING | frozenset(
+    "the for of by than not least most over under within as за про о об не чем ніж чим более менее "
+    "больше меньше свыше минимум максимум понад більше менше щонайменше щонайбільше "
+    "мінімум".split())
 # Just after it, these make it one end of a range, another day or a guess: "from last week on",
 # "Monday before last", "on Monday the 2nd", "3 days ago give or take", "in May time".
 NOT_AFTER = JOINING | SINCE | BEFORE | AFTER | frozenset(
@@ -288,6 +294,7 @@ def _alone(text: str, words: Words, span: Span) -> bool:
         return False
     before, after = words.at(span.first - 1), words.at(span.past)
     return not (before in NOT_BEFORE or after in NOT_AFTER or _number(before) or _number(after)
+                or (before == "from" and words.at(span.first - 2) in APART)
                 or (after and words.named[span.past]))
 
 
