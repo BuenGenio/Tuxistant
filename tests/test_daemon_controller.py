@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tests.test_daemon_fakes import CHUNK, Case, FakeSpeaker, FakeSpeech, silence, tone  # noqa: E402
 from tuxistant import controller, service, skills, timers  # noqa: E402
 from tuxistant.gate import Ask, Session, Speak  # noqa: E402
-from tuxistant.realtime import Realtime, RealtimeError  # noqa: E402
+from tuxistant.realtime import AuthError, Realtime, RealtimeError, Unreachable  # noqa: E402
 
 VOICE = tone(1.0)
 LEAD = tone(0.05, amplitude=3000)   # a sound for before the words, as a timer's chime is
@@ -766,7 +766,7 @@ class Cancel(Case):
 class Failures(Case):
     def setUp(self):
         super().setUp()
-        patcher = mock.patch.object(controller, "ERROR_HOLD_S", 0.02)
+        patcher = mock.patch.multiple(controller, ERROR_HOLD_S=0.02, REACH_S=0.05)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -916,6 +916,244 @@ class Failures(Case):
             await rig.state("error")
             await rig.ctl.toggle()
         self.assertEqual(rig.ctl.state, "idle")
+
+
+class Reaching(Case):
+    """A server that can't be reached for a while, as after a wake, while Wi-Fi and Tailscale
+    come back. Nothing here leaves 127.0.0.1."""
+
+    def setUp(self):
+        super().setUp()
+        self.tries = []     # each request for the words
+        self.connects = []
+        real = Realtime.connect
+
+        async def connect(rt):
+            self.connects.append(rt.config["server"])
+            await real(rt)
+
+        for patcher in (mock.patch.multiple(controller, ERROR_HOLD_S=0.01, RETRY_FIRST_S=0.02,
+                                             RETRY_MAX_S=0.05),
+                        mock.patch.object(controller.knowledge, "is_fact",
+                                          mock.AsyncMock(return_value=False)),
+                        mock.patch.object(Realtime, "connect", connect)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def words_once(self, up: asyncio.Event):
+        """Speech to text that can't reach the server until up is set."""
+        async def transcribe(config, pcm):
+            self.tries.append(pcm)
+            if not up.is_set():
+                raise Unreachable(config["server"], ConnectionRefusedError(111, "refused"))
+            return "what time is it"
+        return mock.patch.object(controller, "transcribe", transcribe)
+
+    async def hold(self, port, seconds=0.2):
+        rig = self.rig(port, mic_pcm=VOICE, mic={"block": True, "pace": 0.0005})
+        await rig.ctl.hold_start()
+        await asyncio.sleep(seconds)
+        await rig.ctl.hold_end()
+        return rig
+
+    def assert_answered(self, rig, server):
+        self.assertEqual(rig.of("Error"), [])
+        self.assertEqual(rig.of("Reply"), ["It is noon."])
+        row = rig.history.recent()[0]
+        self.assertEqual((row["heard"], row["status"]), ("what time is it", "ok"))
+        item = next(e["item"] for e in server.conn.log if e["type"] == "conversation.item.create")
+        self.assertEqual(item["content"], [{"type": "input_text", "text": "what time is it"}])
+
+    async def test_a_server_back_after_a_second_still_gets_the_words(self):
+        """The owner's evening: Fn held just after a wake, let go, and the server came back
+        seconds later. The words were lost."""
+        port, up = free_port(), asyncio.Event()
+        with self.words_once(up):
+            rig = await self.hold(port)
+            await asyncio.sleep(1.0)
+            server = await self.server(Hold.answer, port=port)
+            up.set()
+            await rig.finished()
+        self.assert_answered(rig, server)
+        self.assertGreater(len(self.tries), 1)
+        self.assertEqual(self.tries[-1], VOICE)
+        self.assertGreater(len(self.connects), 1)
+
+    async def test_a_server_back_while_fn_is_held_is_no_failure(self):
+        port, up = free_port(), asyncio.Event()
+        up.set()
+        with self.words_once(up):
+            rig = self.rig(port, mic_pcm=VOICE, mic={"block": True, "pace": 0.0005})
+            await rig.ctl.hold_start()
+            await asyncio.sleep(1.0)
+            self.assertEqual(rig.ctl.state, "connecting")   # still held, still trying
+            server = await self.server(Hold.answer, port=port)
+            await rig.state("listening")
+            await rig.ctl.hold_end()
+            await rig.finished()
+        self.assert_answered(rig, server)
+        self.assertEqual(self.tries, [VOICE])
+
+    async def test_a_server_that_stays_down_says_so_within_the_bound(self):
+        """With the real speech to text, against an address where nothing listens."""
+        port = free_port()
+        real = controller.transcribe
+
+        async def transcribe(config, pcm):
+            self.tries.append(pcm)
+            return await real(config, pcm)
+
+        with mock.patch.object(controller, "REACH_S", 0.5), \
+                mock.patch.object(controller, "transcribe", transcribe):
+            rig = await self.hold(port)
+            released = time.monotonic()
+            await rig.state("error")
+            waited = time.monotonic() - released
+            await rig.finished()
+        self.assertEqual(rig.of("Error"), [f"Cannot reach the server at 127.0.0.1:{port}"])
+        self.assertGreaterEqual(waited, 0.5 - 0.05)
+        self.assertLess(waited, 1.5)
+        self.assertGreater(len(self.tries), 1)
+        self.assertGreater(len(self.connects), 1)
+        self.assertEqual(rig.history.recent()[0]["status"], "error")
+
+    async def test_a_turn_from_the_shortcut_tries_again_too(self):
+        port = free_port()
+        rig = self.rig(port)
+        with mock.patch.object(controller, "REACH_S", 0.3):
+            start = time.monotonic()
+            await rig.ctl.toggle()
+            await rig.state("error")
+            waited = time.monotonic() - start
+            await rig.finished()
+        self.assertEqual(rig.of("Error"), [f"Cannot reach the server at 127.0.0.1:{port}"])
+        self.assertGreaterEqual(waited, 0.3 - 0.05)
+        self.assertGreater(len(self.connects), 2)
+
+    async def test_a_stuck_key_with_no_server_still_ends(self):
+        port, up = free_port(), asyncio.Event()
+        up.set()
+        with self.words_once(up), mock.patch.multiple(controller, MAX_HOLD_S=0.3, REACH_S=0.2):
+            rig = self.rig(port, mic_pcm=VOICE, mic={"block": True, "pace": 0.0005})
+            await rig.ctl.hold_start()
+            await rig.finished()
+        self.assertEqual(rig.of("Error"), [f"Cannot reach the server at 127.0.0.1:{port}"])
+        self.assertEqual(self.tries, [VOICE])
+        self.assertEqual(rig.journal, ["mic.start", "mic.stop"])
+
+    async def test_a_key_the_server_refuses_is_not_tried_again(self):
+        server = await self.server(key="other")
+        rig = self.rig(server.port, mic_pcm=VOICE, mic={"block": True})
+        await rig.ctl.hold_start()      # and still held: no use waiting for the words
+        await rig.finished()
+        self.assertEqual(rig.of("Error"), ["The server rejected the API key"])
+        self.assertEqual(len(self.connects), 1)
+
+    async def test_speech_to_text_that_refuses_the_key_is_not_tried_again(self):
+        async def refuses(_config, pcm):
+            self.tries.append(pcm)
+            raise AuthError()
+
+        server = await self.server()
+        with mock.patch.object(controller, "transcribe", refuses):
+            rig = await self.hold(server.port)
+            await rig.finished()
+        self.assertEqual(rig.of("Error"), ["The server rejected the API key"])
+        self.assertEqual(len(self.tries), 1)
+
+    async def test_each_try_looks_the_name_up_again(self):
+        """A name that first gives a dead address, as a short name can when Wi-Fi's own search
+        domain comes first, and then the right one."""
+        server = await self.server(vad_turn)
+        dead, looked = free_port(), []
+        real = socket.getaddrinfo
+
+        def lookup(host, port, *args, **kwargs):
+            if host != "tux.invalid":
+                return real(host, port, *args, **kwargs)
+            looked.append(host)
+            live = server.port if len(looked) > 2 else dead
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", live))]
+
+        rig = self.rig(server.port, mic_pcm=VOICE, server="tux.invalid:8080")
+        with mock.patch.object(socket, "getaddrinfo", lookup):
+            await rig.ctl.toggle()
+            await rig.finished()
+        self.assertEqual(rig.of("Error"), [])
+        self.assertEqual(len(looked), 3)
+        self.assertEqual(rig.history.recent()[0]["status"], "ok")
+
+
+class LoggedOnce(Case):
+    """Each failure is one line in the journal. It used to be two, as the task that met it and
+    the job that ended on it both logged it."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.multiple(controller, ERROR_HOLD_S=0.01, REACH_S=0.1,
+                                      RETRY_FIRST_S=0.02, RETRY_MAX_S=0.05)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def logged(self, rig, start) -> list[tuple[str, str]]:
+        with self.assertLogs("tuxistant", "WARNING") as logs:
+            await start()
+            await rig.finished()
+        return [(r.levelname, r.getMessage()) for r in logs.records]
+
+    async def test_a_server_that_cant_be_reached_names_the_address_in_the_log_alone(self):
+        dead = free_port()
+        real = socket.getaddrinfo
+
+        def lookup(host, port, *args, **kwargs):
+            if host != "tux.invalid":
+                return real(host, port, *args, **kwargs)
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", dead))]
+
+        rig = self.rig(dead, server="tux.invalid:8080")
+        with mock.patch.object(socket, "getaddrinfo", lookup):
+            lines = await self.logged(rig, rig.ctl.toggle)
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0][1], r"^turn failed: Cannot reach the server at tux\.invalid:8080 "
+                                      rf"\(.*\('127\.0\.0\.1', {dead}\)\)$")
+        self.assertEqual(rig.of("Error"), ["Cannot reach the server at tux.invalid:8080"])
+
+    async def test_each_way_a_hold_fails_is_one_line(self):
+        async def fails(_config, _pcm):
+            raise RealtimeError("Server error: HTTP 500")
+
+        async def breaks(_config, _pcm):
+            raise KeyError("text")
+
+        server = await self.server()
+        for transcribe, line in ((fails, ("WARNING", "turn failed: Server error: HTTP 500")),
+                                 (breaks, ("ERROR", "turn failed"))):
+            rig = self.rig(server.port, mic_pcm=VOICE, mic={"block": True, "pace": 0.0005})
+
+            async def hold():
+                await rig.ctl.hold_start()
+                await asyncio.sleep(0.1)
+                await rig.ctl.hold_end()
+
+            with self.subTest(line), mock.patch.object(controller, "transcribe", transcribe), \
+                    mock.patch.object(controller.knowledge, "is_fact",
+                                      mock.AsyncMock(return_value=False)):
+                self.assertEqual(await self.logged(rig, hold), [line])
+
+    async def test_a_dead_microphone_is_one_line(self):
+        server = await self.server()
+        rig = self.rig(server.port, mic={"fail": True})
+        self.assertEqual(await self.logged(rig, rig.ctl.toggle),
+                         [("WARNING", "turn failed: The microphone stopped working")])
+
+    async def test_dictated_words_that_cant_be_got_are_one_line_too(self):
+        """They fail apart from any job, and are logged where they fail."""
+        rig = self.rig(free_port())
+        with self.assertLogs("tuxistant", "WARNING") as logs:
+            await rig.ctl._deliver(mock.Mock(pcm=VOICE), None)
+        self.assertEqual(len(logs.records), 1)
+        self.assertRegex(logs.records[0].getMessage(), "^turn failed: Cannot reach the server")
+        self.assertEqual(len(rig.of("Error")), 1)
 
 
 class Conversation(Case):

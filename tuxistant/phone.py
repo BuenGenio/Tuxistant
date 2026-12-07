@@ -2,17 +2,22 @@
 
 GSConnect's actions are fire and forget: Activate returns before anything has reached the phone,
 and only a desktop notification says how it went. So results say "sending", never "sent".
+
+A paired phone that isn't connected is often on its way back, as for a few seconds after the
+computer wakes, so every action gives it a few seconds before saying it isn't there.
 """
+import asyncio
 import json
 import os
 import re
 import stat
 import subprocess
+import time
 from pathlib import Path
 
 from . import files
 from . import system
-from .gate import MAX_DETAIL_CHARS, Ask, shown
+from .gate import APP_SAYS, MAX_DETAIL_CHARS, Ask, Speak, shown
 
 NAME = "org.gnome.Shell.Extensions.GSConnect"
 ROOT = "/org/gnome/Shell/Extensions/GSConnect"
@@ -24,6 +29,12 @@ PHONES = ("phone", "tablet")
 NOT_RUNNING = "GSConnect isn't running, so I can't reach your phone."
 CANNOT = {"ring": "can't ring right now", "battery": "doesn't share its battery level",
           "shareFile": "can't receive files right now"}
+AWAY = "{} isn't connected right now."
+CHECK = "Check that KDE Connect is open on it and that it's on the same network."
+RECONNECT_WAIT_S = 8    # GSConnect's own retry comes every 5 s, and the phone has to answer it
+POLL_S = 0.5
+NOTICE_AFTER_S = 2      # a phone back sooner than this needs no words first
+WAITING = "Waiting for {} to connect."
 
 # What a small model puts around a name, or in place of one when nobody was named.
 LEADING = re.compile(r"^(?:(?:my|your|our|the|this|that|a|an|users|user['’]s)\s+)+")
@@ -87,6 +98,14 @@ def _meant(known: list[dict], wanted: str) -> list[dict] | None:
     return [device for device in known if _fits(device, words)]
 
 
+class Away(ValueError):
+    """The user's own device, paired but not connected: it may be on its way back."""
+
+    def __init__(self, name: str):
+        super().__init__(AWAY.format(name))
+        self.name = name
+
+
 def _ready(device: dict) -> bool:
     """Other people's phones on the same network show up connected, but never paired."""
     return device["connected"] and device["paired"]
@@ -110,12 +129,59 @@ def _pick(args: dict, config) -> dict:
         return ready[0]
     if ready:
         raise ValueError(f"Which device do you mean: {_choices(ready)}?")
+    if mine and mine[0]["paired"]:
+        raise Away(mine[0]["name"])
     if mine:
-        state = "connected right now" if mine[0]["paired"] else "paired with this computer"
-        raise ValueError(f"{mine[0]['name']} isn't {state}.")
+        raise ValueError(f"{mine[0]['name']} isn't paired with this computer.")
     others = [device for device in known if _ready(device)]
     raise ValueError(f"No device matches. The choices are {_choices(others)}." if others
                      else "No phone is connected.")
+
+
+def _look_again() -> None:
+    """Asks GSConnect to look for its devices now, not at its next retry, up to 5 s away. This is
+    its "refresh" action, which its own window uses while it lists no devices: an identity
+    broadcast on the local network, or with discovery off, the retry of each paired device's last
+    address that its timer makes. Nothing else goes to a phone. A failure only means a longer
+    wait, so it is not said."""
+    command = ["busctl", "--user", "--auto-start=no", f"--timeout={TIMEOUT_S}", "call", NAME, ROOT,
+               "org.gtk.Actions", "Activate", "sava{sv}", "refresh", "0", "0"]
+    try:
+        subprocess.run(command, capture_output=True, check=True, timeout=TIMEOUT_S + 1)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+async def _reach(args: dict, config, session) -> dict:
+    """The device meant. One that is paired but not connected gets a few seconds to come back,
+    so a request just after the computer wakes isn't told the phone is away. Past a couple of
+    seconds the user hears why it is quiet."""
+    try:
+        return await asyncio.to_thread(_pick, args, config)
+    except Away as away:
+        name = away.name
+    deadline = time.monotonic() + RECONNECT_WAIT_S
+    await asyncio.to_thread(_look_again)
+    timer = asyncio.get_running_loop().call_later(
+        NOTICE_AFTER_S, session.notice, Speak(WAITING.format(name), config["voice"]))
+    try:
+        while True:
+            await asyncio.sleep(POLL_S)
+            try:
+                return await asyncio.to_thread(_pick, args, config)
+            except Away:
+                if time.monotonic() >= deadline:
+                    break
+    finally:
+        timer.cancel()
+    raise ValueError(f"{AWAY.format(name)} {CHECK}")
+
+
+def _said(error: ValueError, config, session) -> dict:
+    """Said by the app, word for word. Handed "isn't connected right now", the model said "I can't
+    find your phone", and the reason was lost. A stranger's phone names itself, too."""
+    session.after.append(Speak(str(error), config["voice"]))
+    return {APP_SAYS: True}
 
 
 def _action(device: dict, name: str) -> list:
@@ -160,8 +226,14 @@ def _size(count: int) -> str:
     return f"{count / 1000:.1f} TB"
 
 
-def send(args: dict, config, session) -> Ask:
-    device = _pick(args, config)
+async def send(args: dict, config, session) -> Ask:
+    """Its errors stay with the model, which acts on some: told to search for the file first, it
+    searches. In a find-then-send, told nothing, it could say the file went."""
+    device = await _reach(args, config, session)
+    return await asyncio.to_thread(_offer, device, args, session)
+
+
+def _offer(device: dict, args: dict, session) -> Ask:
     _action(device, "shareFile")
     path = files.resolve(args.get("file"), session)     # the real file, links followed
     info = _stat(path)
@@ -186,18 +258,32 @@ def send(args: dict, config, session) -> Ask:
                run)
 
 
-def ring(args: dict, config, _session=None) -> dict:
-    device = _pick(args, config)
-    _action(device, "ring")
-    _activate(device, "ring")
+async def ring(args: dict, config, session) -> dict:
+    try:
+        device = await _reach(args, config, session)
+        await asyncio.to_thread(_ring, device)
+    except ValueError as error:
+        return _said(error, config, session)
     return {"ringing": device["name"]}
 
 
-def battery(args: dict, config, _session=None) -> dict:
+def _ring(device: dict) -> None:
+    _action(device, "ring")
+    _activate(device, "ring")
+
+
+async def battery(args: dict, config, session) -> dict:
     # The model reaches for this whatever the device: "this laptop" means this computer.
     if str(args.get("device") or "").casefold() in THIS_COMPUTER:
         return {"device": "this computer", "battery": system.FACTS["battery"]()}
-    device = _pick(args, config)
+    try:
+        device = await _reach(args, config, session)
+        return await asyncio.to_thread(_level, device)
+    except ValueError as error:
+        return _said(error, config, session)
+
+
+def _level(device: dict) -> dict:
     state = _action(device, "battery")
     charging, _icon, level, _seconds = state[0]["data"] if state else (False, "", -1, 0)
     if level < 0:   # what GSConnect holds until the phone first reports

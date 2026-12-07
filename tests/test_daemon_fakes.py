@@ -122,11 +122,13 @@ class Connection:
 
 
 class FakeServer:
-    """A /v1/realtime endpoint. After the session setup it runs script(connection)."""
+    """A /v1/realtime endpoint. After the session setup it runs script(connection). port: one
+    a turn may already be trying, for a server that comes up late."""
 
-    def __init__(self, script=None, key="good", delay=0.0, setup_error=None):
+    def __init__(self, script=None, key="good", delay=0.0, setup_error=None, port=0):
         self.script = script
         self.key = key
+        self.port = port
         self.delay = delay
         self.setup_error = setup_error
         self.connections = []
@@ -135,7 +137,7 @@ class FakeServer:
 
     async def __aenter__(self):
         self.server = await websockets.serve(
-            self._serve, "127.0.0.1", 0, max_size=None, process_request=self._auth)
+            self._serve, "127.0.0.1", self.port, max_size=None, process_request=self._auth)
         self.port = self.server.sockets[0].getsockname()[1]
         return self
 

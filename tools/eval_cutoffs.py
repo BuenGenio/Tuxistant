@@ -31,11 +31,14 @@ ACTIONS = {
     # Selected text comes from the session, which has none here.
     "translate.selection": (),
     # Each has a card for what it changes, and every card is declined. The shell is sandboxed.
-    "file.trash": (), "shell.run": (), "phone.send": ("phone._activate",),
+    # Sending waits for a phone that is away first, as ringing does below.
+    "file.trash": (), "shell.run": (), "phone.send": ("phone._activate", "phone._look_again"),
     # Runs others through Skills.execute, so each of them meets its own stand-ins.
     "task.run": (),
-    # Reads which phones KDE Connect knows and their battery. Nothing is sent to one.
-    "phone.battery": (), "phone.ring": ("phone._activate",),
+    # Reads which phones KDE Connect knows and their battery. Nothing is sent to one, and
+    # GSConnect isn't asked to look for one that is away: that broadcasts on the network.
+    "phone.battery": ("phone._look_again",),
+    "phone.ring": ("phone._activate", "phone._look_again"),
     "file.open": ("files._launch",),
     # Opens a window with no card: the list is made up, and nothing is started. A folder of yours
     # goes to file.open's opener, so it isn't opened either.
@@ -46,6 +49,8 @@ ACTIONS = {
     "mail.search": ("mail.ROOTS", "goamail._connect"),
     "media.control": ("media._connect", "media._wpctl"),
     "media.playing": ("media._connect", "media._wpctl"),
+    # Starts a made-up player with a made-up find: Wikidata is never asked, nothing is started.
+    "media.play": ("catalogue._get", "apps._installed", "apps._launch", "media._connect"),
     "timer.set": ("timers._attached", "timers.notify"),
     "timer.list": ("timers._attached", "timers.notify"),
     "timer.cancel": ("timers._attached", "timers.notify"),
@@ -69,6 +74,11 @@ def _open_file(path):
     return True
 
 
+def _no_look():
+    """The phone still gets its few seconds to come back, read from GSConnect's list."""
+    print("   (would ask GSConnect to look for the phone)")
+
+
 def _made_up_app(desktop_id, name, kind="system", shown=True, generics=()) -> apps.App:
     return apps.App(desktop_id, name, f"/eval/applications/{desktop_id}", kind, shown,
                     apps._forms([name]), apps._forms(generics), frozenset(),
@@ -80,6 +90,8 @@ def _made_up_app(desktop_id, name, kind="system", shown=True, generics=()) -> ap
 MADE_UP_APPS = [
     _made_up_app("firefox.desktop", "Firefox", generics=["Web Browser"]),
     _made_up_app("com.spotify.Client.desktop", "Spotify", "Flatpak"),
+    _made_up_app("io.freetubeapp.FreeTube.desktop", "FreeTube", "Flatpak"),
+    _made_up_app("dev.diegovsky.Riff.desktop", "Riff", "Flatpak", generics=["Music Player"]),
     _made_up_app("org.gnome.Ptyxis.desktop", "Terminal", generics=["Terminal"]),
     _made_up_app("org.gnome.Nautilus.desktop", "Files", generics=["File Manager"]),
     _made_up_app("org.gnome.Calculator.desktop", "Calculator", generics=["Calculator"]),
@@ -91,9 +103,39 @@ MADE_UP_APPS = [
 ]
 
 
-def _open_app(path):
-    print(f"   (would open {Path(path).name})")
+def _open_app(path, uri=None):
+    print(f"   (would open {Path(path).name}{f' with {uri}' if uri else ''})")
     return True
+
+
+class MadeUpWikidata:
+    """In place of Wikidata: a few made-up finds, so an evaluation never sends the words out.
+    Anything else is found as nothing, and the apps fall back on their own search."""
+    ITEMS = {
+        "epica": [("Q1", "Epica", "made-up symphonic metal band",
+                   {"P1902": "0123456789abcdefghijkl"})],
+        "nothing else matters": [("Q2", "Nothing Else Matters", "made-up single by Metallica",
+                                  {"P1651": "abcdefghijk"})],
+        "metallica": [("Q3", "Metallica", "made-up heavy metal band",
+                       {"P1902": "abcdefghijkl0123456789"})],
+        "jazz": [("Q4", "jazz", "made-up music genre", {"P31": "Q188451"})],
+    }
+
+    def __call__(self, params):
+        if params["action"] == "wbsearchentities":
+            found = self.ITEMS.get(" ".join(params["search"].casefold().split()), [])
+            return {"search": [{"id": q, "label": label, "description": about}
+                               for q, label, about, _claims in found]}
+        wanted = params["ids"].split("|")
+        return {"entities": {q: {"claims": self._claims(claims)}
+                             for items in self.ITEMS.values()
+                             for q, _label, _about, claims in items if q in wanted}}
+
+    @staticmethod
+    def _claims(claims):
+        return {prop: [{"rank": "normal", "mainsnak": {"datavalue": {
+            "value": {"id": value} if prop == "P31" else value}}}]
+            for prop, value in claims.items()}
 
 
 def _no_process(name, *_args, **_kwargs):
@@ -138,9 +180,9 @@ class MadeUpPlayer:
         print(f"   (would send {member} to the player)")
         if member == "PlayPause":
             member = "Pause" if self.status == "Playing" else "Play"
-        self.song += (member == "Next") - (member == "Previous")
-        self.status = {"Play": "Playing", "Pause": "Paused", "Stop": "Stopped"}.get(
-            member, self.status)
+        self.song += (member == "Next") - (member == "Previous") + (member == "OpenUri")
+        self.status = {"Play": "Playing", "Pause": "Paused", "Stop": "Stopped",
+                       "OpenUri": "Playing"}.get(member, self.status)
         return []
 
     def close(self):
@@ -259,6 +301,7 @@ def stand_ins(folder: Path) -> dict:
         "apps._default_for": lambda scheme: "firefox.desktop" if scheme == "https" else None,
         "apps._launch": _open_app,
         "phone._activate": blocked,
+        "phone._look_again": _no_look,
         "calendars.Eds": blocked,
         "calendars._backend": NoCalendars,
         "mail.ROOTS": (str(folder / "mail"),),
@@ -266,6 +309,7 @@ def stand_ins(folder: Path) -> dict:
         "goamail._connect": blocked,    # the one way to Online Accounts and its tokens
         "media._connect": made_up_bus,
         "media._wpctl": MadeUpVolume(),
+        "catalogue._get": MadeUpWikidata(),
         # With no store the timer actions refuse and write nothing, so this is not the safety:
         # it is what lets them be evaluated, on a file that goes away. Nothing here runs the
         # scheduler, and notify is blocked, so nothing set is ever said or shown.

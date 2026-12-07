@@ -1475,8 +1475,9 @@ class Wired(WithPlayers):
         return asyncio.run(self.skills.execute(tool, json.dumps(args), self.session))
 
     def test_every_action_has_a_handler(self):
-        self.assertEqual({name for name in self.skills.actions if name.startswith("media.")},
-                         set(media.HANDLERS))
+        """media.play is a skill of its own, as it needs the network and this needs nothing."""
+        self.assertEqual({name for name, action in self.skills.actions.items()
+                          if action["skill"] == "org.tuxistant.media"}, set(media.HANDLERS))
 
     def test_it_asks_for_nothing_so_it_is_low_risk(self):
         for name in media.HANDLERS:
@@ -1687,6 +1688,12 @@ class PrivateBus(unittest.TestCase):
         sentence = "Nothing is playing: no media player is open."
         self.assertEqual(self.refused(media.playing), sentence)
         self.assertEqual(self.refused(action="pause"), sentence)
+        self.assertEqual(self.refused(action="play", player="the music"), sentence)
+
+    def test_a_player_named_when_none_is_open_is_said_to_be_closed(self):
+        """"Play Epica on FreeTube" was answered "no media player is open" (2026-12-06)."""
+        self.assertEqual(self.refused(action="play", player="FreeTube"), "FreeTube isn't open.")
+        self.assertEqual(self.refused(media.playing, player="Spotify"), "Spotify isn't open.")
 
     def test_pause_reaches_the_one_that_is_playing_and_no_other(self):
         spotify = self.start("spotify", identity="Spotify")

@@ -9,7 +9,8 @@ only ever sent one of six methods that take no argument, at a name the bus itsel
 volume stops at 100 percent. A confused model can pause, skip, or resume what was already there at an ordinary volume.
 Player text is spoken by the app and never handed to the model with tools. Keep it that
 way: OpenUri and AddTrack would let the model choose what plays and where it is fetched from, Quit
-closes an app, and nothing the model wrote may ever travel as a D-Bus or wpctl argument.
+closes an app, and nothing the model wrote may ever travel as a D-Bus or wpctl argument. The one
+OpenUri there is, to Spotify alone with an address its plugin built, is in tuxistant/play.py.
 
 The handlers are plain functions, so the daemon runs them in a worker thread. A dbus_fast
 connection belongs to the event loop it was made on, so the daemon's own is never borrowed: each
@@ -425,11 +426,19 @@ def _one(found: list[dict], action: str, recent: list[str]) -> dict:
     raise ValueError(_which(able))
 
 
+def _none_open(wanted) -> ValueError:
+    """"FreeTube isn't open." when a player was named, as "no media player is open" said of
+    a request for FreeTube sounds as if it was never heard."""
+    if not [word for word in _tokens(wanted or "") if word not in NOT_NAMES]:
+        return ValueError(NO_PLAYERS)
+    return ValueError(f"{_text(wanted, MAX_APP_CHARS)} isn't open.")
+
+
 def _choose(players: list[dict], wanted, action: str, recent=()) -> dict:
     """The player a request is about. Named or not, the one that is playing comes first, and
     only play, next and previous look at paused ones."""
     if not players:
-        raise ValueError(NO_PLAYERS)
+        raise _none_open(wanted)
     named = _named(players, wanted)
     # The model invents names, and with one player open there is only one it can mean. But
     # not to start it: "open Spotify" must not set a video someone left paused playing.
@@ -722,7 +731,7 @@ def _heard(player: dict) -> dict:
 def playing(args: dict, _config, _session=None) -> dict:
     players = _run(_players())
     if not players:
-        raise ValueError(NO_PLAYERS)
+        raise _none_open(args.get("player"))
     named = _named(players, args.get("player"))
     pool = named or players
     for status in ("playing", "paused"):

@@ -5,7 +5,7 @@ version: 1.0.0
 permissions: {}
 actions:
   phone.ring:
-    description: Make the user's phone ring so they can find it
+    description: Make the user's phone ring so they can find it, as for where's my phone or I lost my phone
     params:
       device: { type: string, description: "Only if the user named a device. Leave it out for their phone" }
   phone.battery:

@@ -427,7 +427,7 @@ class Service(OnPrivateBus):
 
     async def test_failed_turn_reports_an_error_and_keeps_serving(self):
         self.config.values["server"] = "127.0.0.1:9"
-        with mock.patch.object(controller, "ERROR_HOLD_S", 0.01):
+        with mock.patch.multiple(controller, ERROR_HOLD_S=0.01, REACH_S=0.05):
             await self.iface.call_toggle()
             await self.signal("StateChanged", "error")
             await self.signal("StateChanged", "idle")

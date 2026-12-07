@@ -410,6 +410,10 @@ class EveryActionIsCutOff(unittest.TestCase):
             self.assertEqual(apps._default_for("https"), "firefox.desktop")
             self.assertIs(serverstatus._run, eval_cutoffs._made_up_ssh)
             self.assertIs(system._read, eval_cutoffs._made_up_read)
+            # Asking GSConnect to look for a phone broadcasts on the network.
+            self.assertIs(phone._look_again, eval_cutoffs._no_look)
+            for action in ("phone.ring", "phone.battery", "phone.send"):
+                self.assertIn("phone._look_again", ACTIONS[action])
             printed = io.StringIO()
             with contextlib.redirect_stdout(printed):
                 self.assertTrue(apps._launch("/eval/applications/firefox.desktop"))

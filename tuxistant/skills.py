@@ -16,7 +16,7 @@ from pathlib import Path
 import yaml
 
 from . import (apps, calendars, files, homeassistant, knowledge, livedata, mail, media, phone,
-               planner, research, shellgate, system, timers, translate, websearch)
+               planner, play, research, shellgate, system, timers, translate, websearch)
 from .config import DEFAULTS
 from .gate import MAX_DETAIL_CHARS, Ask, Session, declined, shown
 
@@ -94,7 +94,7 @@ ASKS_FIRST = {"knowledge.answer": knowledge.lookup_card}
 # Whether a call sends anything out, asked the same way. One that doesn't needs no reach card: its
 # handler refuses it or answers it at home, on the same test. A recipe's handler carries its own
 # as .sends, as recipes come and go with the folder.
-SENDS = {"knowledge.answer": knowledge.sends}
+SENDS = {"knowledge.answer": knowledge.sends, "media.play": play.sends}
 # Offered to the model only while its setting is on: every tool in the list costs the small model
 # some of its other answers, and this one is off until asked for. The handler checks again.
 SWITCHED = {"mail.search": "mail_search"}
@@ -115,7 +115,8 @@ HANDLERS = {"time.now": _time_now, "disk.usage": _disk_usage,
             "weather.forecast": _plain(livedata.weather),
             "news.headlines": _plain(livedata.headlines),
             **apps.HANDLERS, **calendars.HANDLERS, **files.HANDLERS, **mail.HANDLERS,
-            **media.HANDLERS, **timers.HANDLERS, **homeassistant.HANDLERS, **phone.HANDLERS,
+            **media.HANDLERS, **play.HANDLERS, **timers.HANDLERS, **homeassistant.HANDLERS,
+            **phone.HANDLERS,
             **shellgate.HANDLERS, **system.HANDLERS, **translate.HANDLERS, **websearch.HANDLERS,
             **research.HANDLERS, **knowledge.HANDLERS, **planner.HANDLERS}
 

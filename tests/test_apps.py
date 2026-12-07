@@ -1387,6 +1387,21 @@ class ReallyLaunching(NoDesktop):
             self.assertFalse(apps._launch(f"{SYSTEM}/firefox.desktop"))
         self.assertEqual(self.calls(), [])
 
+    def test_an_address_from_play_goes_as_one_last_argument(self):
+        self.stand_in("gio", 'printf "%s\\n" "$@" > "$0.args"')
+        address = "https://www.youtube.com/results?search_query=a%20b%26c"
+        self.assertTrue(apps._launch(f"{FLATPAK}/io.freetubeapp.FreeTube.desktop", address))
+        self.assertEqual((self.bin / "gio.args").read_text().splitlines(),
+                         ["launch", f"{FLATPAK}/io.freetubeapp.FreeTube.desktop", address])
+
+    def test_only_an_address_play_could_have_built(self):
+        self.stand_in("gio")
+        for address in ("https://x y", "https://x\ny", "http://example.com", "file:///etc/passwd",
+                        "--help", "spotify:", "javascript:alert(1)", "spotify:artist:é", ""):
+            with self.subTest(address):
+                self.assertFalse(apps._launch(f"{SYSTEM}/firefox.desktop", address))
+        self.assertEqual(self.calls(), [])
+
 
 ENTRIES = {
     "sys/applications/one.desktop": "Name=One\nName[de]=Eins\nGenericName=Thing Maker\n"

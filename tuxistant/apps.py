@@ -1,8 +1,10 @@
 """Opening an installed app, a page of GNOME Settings or one of your own folders. Only a desktop
 file from Gio's own list is ever started, with no files, addresses or arguments, and only a folder
-GLib names is opened, so nothing the model writes reaches a command line. Names are matched here,
-not by the model. App names are other people's text (a browser's 'install as app' uses the page
-title), so every reply naming one is said by the app, never returned to the model.
+GLib names is opened, so nothing the model writes reaches a command line. The one exception is
+tuxistant/play.py, which hands a packaged player one address that its plugin built, with the words
+in it encoded. Names are matched here, not by the model. App names are other people's text (a
+browser's 'install as app' uses the page title), so every reply naming one is said by the app,
+never returned to the model.
 """
 import difflib
 import hashlib
@@ -44,8 +46,11 @@ KIND_SAID = {"Flatpak": "a Flatpak", "Snap": "a Snap", "system": "one from the s
 # An Exec basename that says nothing about the app.
 LAUNCHERS = {"flatpak", "snap", "env", "sh", "bash", "python", "python3", "java", "wine", "gjs",
              "electron", "apprun", "gio", "gtk-launch", "pkexec", "sudo"}
-# Field codes gio launch fills with files or addresses, which Tux never passes. Some of the others
-# put the entry's icon (%i), name (%c) or file (%k) into the command after the card was shown.
+# The only addresses play.py hands a player: https or spotify, then printable ASCII, no space.
+ADDRESS = re.compile(r"(?:https://|spotify:)[!-~]+")
+# Field codes gio launch fills with files or addresses, which app.open never passes. Some of the
+# others put the entry's icon (%i), name (%c) or file (%k) into the command after the card was
+# shown.
 PLAIN_FIELDS = frozenset("fFuU%")
 # Keys in _words() form. "mail app" loses its TAIL before it gets here, so the bare forms count.
 ALIASES = {"browser": "https", "web browser": "https", "internet": "https", "mail": "mailto",
@@ -687,13 +692,16 @@ def _scope(desktop_id: str) -> list[str]:
             f"--unit=app-tuxistant-{unit}-{secrets.token_hex(4)}.scope", "--"]
 
 
-def _launch(path: str) -> bool:
+def _launch(path: str, uri: str | None = None) -> bool:
     """In a scope of its own: a child of the daemon would live in tuxistant.service, under its
     1 GB memory limit, and be stopped by every restart. No pipes: the app inherits them and stays
-    open."""
+    open. An address is only one that play.py's plugins build, checked again here as the last
+    thing before the command line: one word of printable ASCII, so it can't be read as two."""
     if not (os.path.isabs(path) and path.endswith(".desktop")):
         return False
-    command = ["gio", "launch", path]
+    if uri is not None and not ADDRESS.fullmatch(uri):
+        return False
+    command = ["gio", "launch", path, *([uri] if uri else [])]
     if shutil.which("systemd-run"):
         command = [*_scope(Path(path).name), *command]
     try:
