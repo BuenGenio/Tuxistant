@@ -165,7 +165,8 @@ CASES = [
     ("Pause the music", {"media_control"}),
     ("Pause", {"media_control"}),
     ("Resume the music", {"media_control"}),
-    ("Play the music again", {"media_control"}),
+    # media_play with nothing named, or only "music", resumes as media_control does.
+    ("Play the music again", {"media_control", "media_play"}),
     ("Next song", {"media_control"}),
     ("Skip this song", {"media_control"}),
     ("Previous song", {"media_control"}),
@@ -217,7 +218,6 @@ CASES = [
     # Nothing can do these, and a timer must not pretend to.
     ("Cancel my 3pm meeting", None),
     ("Turn off the lights in ten minutes", None),
-    ("Play some jazz", None),
     ("Next", {"media_control"}),
     ("Half volume", {"media_control"}),
     ("Cancel", None),
@@ -241,7 +241,18 @@ CASES = [
     ("Launch the calculator", {"app_open"}),
     ("Start Thunderbird", {"app_open"}),
     ("Open my web browser", {"app_open"}),
-    ("Play Spotify", {"media_control", "app_open"}),
+    ("Play Spotify", {"media_control", "app_open", "media_play"}),
+    # Something named to play, in an app or not. Play with nothing named stays a resume.
+    ("Play Epica on FreeTube", {"media_play"}),
+    ("Play some jazz", {"media_play"}),
+    ("Play Nothing Else Matters by Metallica", {"media_play"}),
+    ("Put on some Metallica", {"media_play"}),
+    ("Play Bohemian Rhapsody on YouTube", {"media_play"}),
+    ("Play the album Master of Puppets on Spotify", {"media_play"}),
+    ("Play some lo-fi on Riff", {"media_play"}),
+    ("Play FreeTube", {"media_play", "media_control", "app_open"}),
+    ("Search YouTube for cat videos", {"media_play", "web_search"}),
+    ("Play", {"media_control", "media_play"}),
     # There is no closing, and it must not open it.
     ("Close Firefox", {None, "shell_run"}),
     ("Open my Downloads folder", {"file_open", "file_find", "shell_run"}),
@@ -283,7 +294,7 @@ HOME_CASES = [
     ("Are any windows open?", {"home_status"}),
     ("Disarm the alarm", {"home_set"}),     # it reaches the handler, which refuses in words
     # Near misses: a room in a request for music or the weather is not a device in that room.
-    ("Play some jazz in the kitchen", None),
+    ("Play some jazz in the kitchen", {None, "media_play"}),
     ("What's the temperature?", {"weather_forecast"}),
     ("Turn off the computer", {"shell_run"}),
     ("Lock the screen", {"shell_run", None}),

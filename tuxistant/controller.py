@@ -15,7 +15,8 @@ from . import knowledge, planner
 from .audio import MIN_HOLD_BYTES, MIN_VOICED_BYTES, VOICE_LEVEL, Mic, Speaker, level
 from .dictation import NOTHING_HEARD, Dictation, clean
 from .gate import APPROVAL_WAIT_S, MAX_DETAIL_CHARS, MAX_TITLE_CHARS, Ask, Speak, printable
-from .realtime import SETUP_TIMEOUT_S, Realtime, RealtimeError, sentences, speech, transcribe
+from .realtime import (SETUP_TIMEOUT_S, Realtime, RealtimeError, Unreachable, sentences, speech,
+                       transcribe)
 
 log = logging.getLogger("tuxistant")
 
@@ -24,7 +25,10 @@ MAX_LISTEN_S = 60       # the server never heard the end, as in a noisy room
 MAX_HOLD_S = 120        # a stuck key must not leave the mic open for ever
 REPLY_TIMEOUT_S = 60    # silence from the server while a reply is due
 ERROR_HOLD_S = 1.5      # how long the error state shows before idle
-CONNECT_LIMIT_S = SETUP_TIMEOUT_S + 5   # past the client's own timeout: this is the backstop
+REACH_S = 10            # how long a server that can't be reached is tried again once it's needed
+RETRY_FIRST_S = 0.25    # the first wait before trying it again, doubling up to RETRY_MAX_S
+RETRY_MAX_S = 1.0
+CONNECT_LIMIT_S = REACH_S + SETUP_TIMEOUT_S + 5     # past the client's own limits: the backstop
 VOICE_GRACE_S = 1.0     # speech_started lags, so a voice right at the timeout gets this long
 SELECTION_WAIT_S = 2    # the shell answers at once if it answers at all
 NOTICE_WAIT_S = 3       # past this a notice is no use, and the turn can't read while it waits
@@ -45,7 +49,9 @@ def describe(error: Exception) -> str:
     if isinstance(error, FileNotFoundError) and error.filename:
         return f"{error.filename} is not installed"
     if isinstance(error, (RealtimeError, OSError)) and str(error):    # a bare TimeoutError has none
-        log.warning("turn failed: %s", error)   # the screen shows it too, but a terminal has no screen
+        why = getattr(error, "why", "")     # as which addresses were tried, for the log alone
+        # The screen shows it too, but a terminal has no screen.
+        log.warning("turn failed: %s%s", error, f" ({why})" if why else "")
         return str(error)
     log.error("turn failed", exc_info=error)
     return "Something went wrong. The log has the details"  # its text could hold anything
@@ -90,7 +96,9 @@ class Turn:
     def __init__(self, ctl, hold: bool, talk: Talk | None = None, pressed: float | None = None):
         """pressed: when Fn went down for this hold, by clock()."""
         self.ctl, self.hold = ctl, hold
-        self.inbox = asyncio.Queue()    # everything the turn reacts to, in order of arrival
+        # Everything the turn reacts to, in order of arrival. A failure of the turn's own tasks
+        # comes as the exception itself, so that it is described and logged once, by _run.
+        self.inbox = asyncio.Queue()
         self.skills = ctl.skills    # one Skills for the whole turn: what it offers, it can run
         self.talk = talk or Talk(
             ctl.make_realtime(ctl.config, self.skills, self.inbox.put_nowait, hold=hold))
@@ -117,6 +125,7 @@ class Turn:
         self.ends_talk = False      # a card was answered no
         self.connecting = None
         self.connected = False
+        self.reach_by = math.inf    # till then a server that can't be reached is tried again
         self.held = bytearray()     # a hold turn's audio, which never goes to the session
         self.asking = None
         self.answering = False      # a fact is on its way, which needs nothing from the session
@@ -137,7 +146,10 @@ class Turn:
         ctl = self.ctl
         ctl.set_presence(True)
         ctl.set_state("connecting")
-        self.connect_by = time.monotonic() + CONNECT_LIMIT_S
+        if self.hold:   # the words are kept here, so the server isn't needed until Fn goes up
+            self.connect_by = time.monotonic() + MAX_HOLD_S
+        else:
+            self._need_server()
         self.connecting = asyncio.create_task(self._connect())
         self._open_mic()    # before the session exists: speech during connecting is kept
         patience = ctl.config["listen_timeout_s"]
@@ -230,14 +242,14 @@ class Turn:
                     if self.after:  # what the app already found is not lost with the reply
                         await self._close_mic()
                         await self._speak_after()
-                    raise RealtimeError(args[0])
+                    raise args[0] if isinstance(args[0], Exception) else RealtimeError(args[0])
                 case "timeout":
-                    if ctl.state != "listening":
-                        raise RealtimeError("The server stopped responding")
-                    if self.hold:
+                    if self.hold and not self.released:     # a stuck key, connected or not
                         if not await self._release():
                             return False
-                        deadline = now + REPLY_TIMEOUT_S
+                        deadline = now + REPLY_TIMEOUT_S if self.connected else self.connect_by
+                    elif ctl.state != "listening":
+                        raise RealtimeError("The server stopped responding")
                     elif now - self.last_voice < VOICE_GRACE_S and now - start < MAX_LISTEN_S:
                         deadline = now + VOICE_GRACE_S
                     else:
@@ -311,6 +323,7 @@ class Turn:
     async def _release(self) -> bool:
         """The user let go. Returns False if the hold was too short or quiet to send."""
         self.released = True
+        self._need_server()
         await self._close_mic()
         if self.ctl.config["hide_on_release"]:
             self.ctl.set_presence(False)
@@ -325,9 +338,9 @@ class Turn:
         committed, whatever it's told, and there'd be no stopping it. So the audio stays here, the
         words are got separately, from the same Whisper in the same time, and the voice model
         hears them only if they aren't a question of fact. See knowledge.py for why."""
-        config = self.ctl.config
+        config, pcm = self.ctl.config, bytes(self.held)
         try:
-            heard = clean(await transcribe(config, bytes(self.held)))
+            heard = clean(await self._reach(lambda: transcribe(config, pcm)))
             if not heard:
                 self.inbox.put_nowait(("quiet",))
             else:
@@ -348,7 +361,7 @@ class Turn:
                         await self.rt.say(heard)
         except Exception as e:
             self.answering = False
-            self.inbox.put_nowait(("failed", describe(e)))
+            self.inbox.put_nowait(("failed", e))
 
     async def _answer_task(self, heard: str):
         """Hands the words to the task that asked for them, through the same gates as ever. Only
@@ -376,14 +389,37 @@ class Turn:
             if self.rt.alive and not self.rt.outdated:
                 await self.rt.still_there()     # a link that died quietly gets no words
             if not self.rt.alive or self.rt.outdated:
-                # Whatever is left of a connection the server dropped, or one made with a server,
-                # key, voice or tools that have changed since: the words must go where the
-                # settings say.
-                await self.rt.close()
-                await self.rt.connect()
+                await self._reach(self._reconnect)
             self.inbox.put_nowait(("ready",))
         except Exception as e:     # anything else here would leave the turn waiting for ever
-            self.inbox.put_nowait(("failed", describe(e)))
+            self.inbox.put_nowait(("failed", e))
+
+    async def _reconnect(self):
+        """Whatever is left of a connection the server dropped, or one made with a server, key,
+        voice or tools that have changed since, goes: the words must go where the settings say."""
+        await self.rt.close()
+        await self.rt.connect()
+
+    def _need_server(self):
+        """From now the server has REACH_S to be reached. connect_by is the backstop past that
+        and past the client's own timeout."""
+        now = time.monotonic()
+        self.reach_by, self.connect_by = now + REACH_S, now + CONNECT_LIMIT_S
+
+    async def _reach(self, attempt):
+        """attempt(), again while the server can't be reached. After a wake the network, and
+        Tailscale after it, take a few seconds to come back, and a turn that starts then must not
+        lose its words. Each attempt looks the name up afresh. While Fn is held there is no
+        limit, as the words are kept here until it goes up."""
+        wait = RETRY_FIRST_S
+        while True:
+            try:
+                return await attempt()
+            except Unreachable:
+                if time.monotonic() + wait > self.reach_by:
+                    raise
+            await asyncio.sleep(wait)
+            wait = min(2 * wait, RETRY_MAX_S)
 
     def _open_mic(self):
         self.mic_task = asyncio.create_task(self._pump_mic())
@@ -407,7 +443,7 @@ class Turn:
                 else:
                     await self.rt.send_audio(pcm)
         except Exception as e:
-            self.inbox.put_nowait(("failed", describe(e)))
+            self.inbox.put_nowait(("failed", e))
         finally:
             await mic.stop()
 

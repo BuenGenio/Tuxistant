@@ -1,0 +1,12 @@
+id: org.tuxistant.play
+name: Play by name
+description: Finds a song, an artist, an album or a video by name and plays it in FreeTube, Riff or Spotify. What you ask for goes to Wikidata, and the app's own search goes to YouTube or Spotify
+version: 1.0.0
+permissions:
+  network: true
+actions:
+  media.play:
+    description: Play an artist, album or kind of music by name, like play Epica or put on some jazz
+    params:
+      what: { type: string, description: "What to find, like Epica or jazz. Leave it out if nothing was named" }
+      app: { type: string, description: "Only if the user named an app such as FreeTube, Riff, Spotify or YouTube. Leave it out otherwise" }

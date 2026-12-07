@@ -23,7 +23,7 @@ HEROES = [["mpris:trackid", "o", "/track/1"], ["xesam:title", "s", "Heroes"],
           ["xesam:artist", "as", ["David Bowie"]], ["xesam:album", "s", "Heroes"]]
 DEFAULTS = {"identity": "Fake Player", "status": "Playing", "tracks": [HEROES], "can": {},
             "lag": 0, "deaf": False, "frozen": False, "refuses": False, "leaves": False,
-            "playerctld": None}
+            "playerctld": None, "opens": False}
 
 
 class State:
@@ -42,6 +42,11 @@ class State:
             raise DBusError("org.freedesktop.DBus.Error.NotSupported", "Not today")
         if not self.spec["deaf"]:
             asyncio.get_running_loop().call_later(self.spec["lag"], self.act, member)
+
+    def opened(self, uri: str) -> None:
+        self.spec["tracks"].append([["mpris:trackid", "o", "/track/opened"],
+                                    ["xesam:title", "s", uri]])
+        self.at, self.status = len(self.spec["tracks"]) - 1, "Playing"
 
     def act(self, member: str) -> None:
         if member == "PlayPause":
@@ -148,10 +153,15 @@ class Player(ServiceInterface):
     def Stop(self):
         self.state.told("Stop")
 
-    # Never to be called. They are here so that a call would arrive, and be seen in the log.
+    # media never sends this: play.py does, to Spotify alone, and one that "opens" plays it.
     @method()
     def OpenUri(self, uri: "s"):
-        pass
+        if self.state.spec["refuses"]:
+            raise DBusError("org.freedesktop.DBus.Error.NotSupported", "Not today")
+        if self.state.spec["opens"]:
+            self.state.opened(uri)
+
+    # Never to be called. They are here so that a call would arrive, and be seen in the log.
 
     @method()
     def Seek(self, offset: "x"):

@@ -2,6 +2,17 @@
 
 ## Not yet released
 
+Four changes reach what 0.11.0 already did:
+
+- A Fn hold just after the computer wakes no longer loses its words. A server that can't be reached, as refused, with no such name or with no route, is tried again for 10 seconds after you let go, looking its name up afresh each time, and the words wait. So when the server really is down the error comes about 10 seconds late. A refused key, a server error or a timeout still comes at once. On 2026-12-06 a hold 9 seconds after a wake said "Cannot reach the server" and its words were lost. Tested with a stand-in server that comes up late; not yet tried on a real desktop. Dictation doesn't try again yet.
+- Each failed turn is one `turn failed` line in the journal, where it was two, and a server that can't be reached is named with what the system said, such as the address it tried.
+- Phone: "Where's my phone?" and the battery question give a phone that is paired but not connected up to 8 seconds to come back, as for a few seconds after a wake, asking GSConnect to look for it at once and saying "Waiting for ... to connect." after 2 seconds. When it still isn't there, Tux says so word for word, with what to check: on 2026-12-06 the model turned "Galaxy S23 Ultra isn't connected right now." into "I can't find your phone." Sending a file waits the same way, and its errors stay with the model, which acts on some. Tested against a stand-in GSConnect, one of them on a private bus; not yet tried with a real phone.
+- Media control says a player you named isn't open, "FreeTube isn't open.", rather than "no media player is open".
+
+After updating, restart the daemon with `systemctl --user restart tuxistant`, or log out and back in. The extension is unchanged.
+
+- Play by name: "Play Epica on FreeTube", "Put on some Metallica" or "Play some jazz on Spotify" finds what was asked on Wikidata and hands it to FreeTube, Riff or Spotify, each through a plugin of its own. FreeTube opens a music video Wikidata knows, which plays, or its own search for the words. Riff opens the artist's or album's page, and Tux says to press play, as Riff can't be told to. Spotify is handed the song, album or artist over MPRIS, which plays it, after starting it if it isn't running, or its own search. A kind of music, such as jazz, goes to the app's own search rather than a guess. With no app named, the one open wins if it can do anything with the request, then one that will play it. "Play Spotify" opens Spotify, or resumes it if it is open. What you ask for goes to Wikidata, and through an app's own search to YouTube or Spotify, so after the conversation has read something private it needs a click. On 2026-12-06 "Play Epica on FreeTube" was taken as a bare play and answered "Nothing is playing: no media player is open." Tested with a made-up Wikidata and app list and a launcher that only records, and Spotify's part against a stand-in on a private bus, as Spotify has no ARM64 build. Not yet tried on a real desktop.
+
 ## 0.11.0, a preview
 
 A preview, published as a GitHub prerelease. 0.5.0 stays the stable release and what the website offers.

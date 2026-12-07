@@ -4,6 +4,7 @@ import base64
 import json
 import socket
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -15,7 +16,8 @@ from tests.test_daemon_fakes import Case, CountingSkills, FakeSpeech, tone, wav 
 from tuxistant import realtime, skills  # noqa: E402
 from tuxistant.config import Config  # noqa: E402
 from tuxistant.gate import APP_SAYS, Speak  # noqa: E402
-from tuxistant.realtime import AuthError, Realtime, RealtimeError, list_models, sentences, speech  # noqa: E402
+from tuxistant.realtime import (AuthError, Realtime, RealtimeError, Unreachable,  # noqa: E402
+                                list_models, sentences, speech, transcribe)
 
 
 class ClientCase(Case):
@@ -90,8 +92,17 @@ class Setup(ClientCase):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        with self.assertRaisesRegex(RealtimeError, "Cannot reach"):
+        with self.assertRaises(Unreachable) as caught:
             await self.client(port).connect()
+        self.assertEqual(str(caught.exception), f"Cannot reach the server at 127.0.0.1:{port}")
+        self.assertIn(f"('127.0.0.1', {port})", caught.exception.why)    # for the log
+
+    async def test_a_bad_port_is_not_worth_trying_again(self):
+        rt = self.client(1)
+        rt.config.values["server"] = "127.0.0.1:x"
+        with self.assertRaisesRegex(RealtimeError, "Cannot reach") as caught:
+            await rt.connect()
+        self.assertNotIsInstance(caught.exception, Unreachable)
 
     async def test_setup_error_shows_the_server_message(self):
         server = await self.server(setup_error={
@@ -539,8 +550,24 @@ class Speech(Case):
                             (FakeSpeech(body=b"not audio"), "did not return audio"),
                             (FakeSpeech(body=wav(tone(0.1), channels=2)), "mono")):
             self.addCleanup(fake.close)
-            with self.subTest(error), self.assertRaisesRegex(RealtimeError, error):
+            with self.subTest(error), self.assertRaisesRegex(RealtimeError, error) as caught:
                 await speech(self.config(fake.port), "Hello", "bf_emma")
+            self.assertNotIsInstance(caught.exception, Unreachable)
+
+    async def test_only_a_server_that_cant_be_reached_is_worth_trying_again(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        with self.assertRaisesRegex(Unreachable, f"^Cannot reach the server at 127.0.0.1:{port}$"):
+            await transcribe(self.config(port), tone(0.1))
+        held = threading.Event()
+        slow = FakeSpeech(wait=held)
+        self.addCleanup(slow.close)
+        self.addCleanup(held.set)
+        with mock.patch.object(realtime, "HTTP_TIMEOUT_S", 0.1), \
+                self.assertRaisesRegex(RealtimeError, "Cannot reach") as caught:
+            await transcribe(self.config(slow.port), tone(0.1))
+        self.assertNotIsInstance(caught.exception, Unreachable)    # it used up the time
 
     async def test_a_voice_at_another_rate_comes_out_at_the_speakers_rate(self):
         http = FakeSpeech(body=wav(tone(0.1, rate=16000), rate=16000))

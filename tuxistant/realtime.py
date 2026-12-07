@@ -7,6 +7,7 @@ import io
 import json
 import re
 import secrets
+import ssl
 import sys
 import textwrap
 import urllib.error
@@ -40,6 +41,25 @@ class RealtimeError(Exception):
 class AuthError(RealtimeError):
     def __init__(self):
         super().__init__("The server rejected the API key")
+
+
+class Unreachable(RealtimeError):
+    """Refused, no such name or no route: worth trying again, as a network or Tailscale coming
+    back after a wake looks like this for a few seconds. why is what the system said, which
+    names the addresses tried. It is for the log only: an address read aloud is noise."""
+
+    def __init__(self, server: str, why: OSError):
+        super().__init__(f"Cannot reach the server at {server}")
+        self.why = str(why)
+
+
+def _cannot_reach(server: str, error: Exception) -> RealtimeError:
+    """Waiting mends none of the rest: a timeout has used up the time, and a bad certificate,
+    address or reply stays bad."""
+    cause = error.reason if isinstance(error, urllib.error.URLError) else error
+    if isinstance(cause, OSError) and not isinstance(cause, (TimeoutError, ssl.SSLError)):
+        return Unreachable(server, cause)
+    return RealtimeError(f"Cannot reach the server at {server}")
 
 
 def _urls(server: str) -> tuple[str, str]:
@@ -208,8 +228,8 @@ class Realtime:
             raise RealtimeError(f"Server error: HTTP {e.response.status_code}") from None
         except ConnectionClosed:
             raise RealtimeError(LOST) from None
-        except (OSError, ValueError, WebSocketException):    # ValueError: a bad port or host name
-            raise RealtimeError(f"Cannot reach the server at {server}") from None
+        except (OSError, ValueError, WebSocketException) as e:  # ValueError: a bad port or name
+            raise _cannot_reach(server, e) from None
         self.ready = True
         self.reader = asyncio.create_task(self._read())
 
@@ -388,8 +408,8 @@ def _request(config, path: str, body: dict | bytes | None = None,
         if e.code in (401, 403):
             raise AuthError() from None
         raise RealtimeError(f"Server error: HTTP {e.code}") from None
-    except (OSError, ValueError, http.client.HTTPException):
-        raise RealtimeError(f"Cannot reach the server at {config['server']}") from None
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        raise _cannot_reach(config["server"], e) from None
 
 
 def _resample(pcm: bytes, rate: int) -> bytes:

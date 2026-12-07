@@ -568,10 +568,11 @@ class FollowUps(Case):
         await self.hold(rig)
         rig.config.set("server", "127.0.0.1:9")   # which clears the key
         self.said.append("and now")
-        await rig.ctl.hold_start()
-        await asyncio.sleep(0.15)
-        await rig.ctl.hold_end()
-        await rig.finished()
+        with mock.patch.object(controller, "REACH_S", 0.1):  # nothing listens there
+            await rig.ctl.hold_start()
+            await asyncio.sleep(0.15)
+            await rig.ctl.hold_end()
+            await rig.finished()
         self.assertEqual(self.asked(old), ["what time is it"])
         self.assertEqual(len(old.connections), 1)
         self.assertEqual(len(rig.of("Error")), 1)
