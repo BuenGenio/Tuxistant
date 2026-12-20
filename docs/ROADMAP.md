@@ -2,7 +2,7 @@
 
 Where the project stands and what comes next. Keep this current: it is how the next person picks up the work.
 
-Last updated 2026-12-06.
+Last updated 2026-12-20.
 
 ## Where things stand
 
@@ -360,7 +360,9 @@ Move site claims from Soon to Now only after the matching check passes.
 **Web search:**
 
 - A page address can't reach your network or your servers, but it can reach this computer's own public address, which it could only use to send a blind request.
-- SearXNG depends on search engines that block automated use. On this server DuckDuckGo, Google and Qwant refuse it, and only Brave and Bing answer. A block can last for hours.
+- SearXNG depends on search engines that block automated use. On the owner's server DuckDuckGo, Google and Qwant refuse it, Startpage and Mojeek don't load at all, as they are inactive upstream behind a proof-of-work CAPTCHA, and Brave and Yahoo answer. A block can last for hours.
+- On 2026-12-19 Brave was suspended for too many requests and DuckDuckGo asked for a CAPTCHA, so only Bing answered, with dictionary pages for one word of the question, and a fact about a radio station's frequency got "I couldn't find that, so I don't know." Tux now says "My search server can't reach some of its search engines right now." when nothing answered and SearXNG lists as many engines blocked as answering, and `tuxistant doctor` has a `web search` line naming the blocked engines, which fails on the same rule. Yahoo was added to the owner's SearXNG that day, and Bing switched off the next, as none of its top six hits was about any of three fact questions. DuckDuckGo was blocked again within minutes, beside Yahoo and Brave answering, which the doctor passes and names. Not yet heard on the real desktop.
+- Research and `web.search` don't say when some engines are blocked but others found something: research then reads what was found, and `web.search` gives the model the hits. Both still say `NO_ENGINES` when nothing came back.
 
 **Dictation:**
 

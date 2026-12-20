@@ -155,7 +155,7 @@ The same things work from a terminal:
 | `tuxistant cancel` | Stop everything |
 | `tuxistant say <text>` | Speak some text |
 | `tuxistant history` | Show recent requests |
-| `tuxistant doctor` | Check the Python modules, the server, the API key, PipeWire, the Fn helper if it is installed, whether the calendar can be used, whether "Search my mail" is on and any mail was found, that the extension is enabled, that the daemon can start, that approval cards can show, and whether the skill sandbox works if Tapo lights or your own skills need it |
+| `tuxistant doctor` | Check the Python modules, the server, the API key, PipeWire, the Fn helper if it is installed, whether the calendar can be used, whether "Search my mail" is on and any mail was found, whether the search server answers and which of its engines are blocked (one search for the word "linux"), that the extension is enabled, that the daemon can start, that approval cards can show, and whether the skill sandbox works if Tapo lights or your own skills need it |
 | `tuxistant settings` | Open Settings |
 | `tuxistant daemon` | Run the daemon in the foreground |
 

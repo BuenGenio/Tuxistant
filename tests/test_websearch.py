@@ -218,6 +218,148 @@ class Searching(unittest.TestCase):
         self.assertEqual(self.search(FakeSearx(self, body=body))["found"], 0)
 
 
+def answering(*engines, blocked=None):
+    """A SearXNG reply: one result from each engine, and unresponsive_engines as given."""
+    results = [hit(n, engines=[engine]) for n, engine in enumerate(engines, 1)]
+    return json.dumps({"results": results, "unresponsive_engines": blocked or []}).encode()
+
+
+class Engines(unittest.TestCase):
+    """What the server says of its engines, for the fact lookup and the doctor."""
+
+    def search(self, body):
+        return websearch.search("linux", config_for(FakeSearx(self, body=body)))
+
+    def test_engines_that_answered_and_those_that_didnt(self):
+        found = self.search(answering("bing", "bing", "brave", blocked=[
+            ["duckduckgo", "CAPTCHA"], ["google", "Suspended: too many requests"]]))
+        self.assertEqual(len(found.hits), 3)
+        self.assertEqual(found.answered, ("bing", "brave"))
+        self.assertEqual(found.blocked, (("duckduckgo", "CAPTCHA"),
+                                         ("google", "Suspended: too many requests")))
+
+    def test_hits_with_a_blocked_engine_are_still_hits(self):
+        """find() raises only when nothing came back, as before."""
+        body = answering("bing", blocked=[["brave", "timeout"]])
+        hits = websearch.find("linux", config_for(FakeSearx(self, body=body)))
+        self.assertEqual([h.title for h in hits], ["Title 1"])
+
+    def test_names_and_reasons_are_the_servers_words_so_they_are_kept_plain(self):
+        found = self.search(answering("\x1b[31mred", blocked=[
+            ["bra\x1b]0;title\x07ve", "CAPTCHA \x1b[2J<b>now</b>"], ["x" * 200, "y" * 500],
+            ["", "timeout"], [None], [], "brave", {"name": "brave"}, ["ok-name_1.2", 5]]))
+        self.assertEqual(found.answered, (websearch.UNNAMED,))
+        names = [name for name, _ in found.blocked]
+        self.assertEqual(names, [websearch.UNNAMED] * 5 + ["brave", websearch.UNNAMED,
+                                                           "ok-name_1.2"])
+        for name, reason in found.blocked:
+            self.assertNotIn("\x1b", name + reason)
+            self.assertNotIn("<", reason)
+            self.assertLessEqual(len(reason), websearch.MAX_REASON_CHARS)
+            self.assertRegex(reason, r"^[A-Za-z0-9 .,:'()/-]*$")
+        self.assertEqual(found.blocked[-1], ("ok-name_1.2", "5"))
+
+    def test_a_long_list_is_cut(self):
+        found = self.search(answering(*[f"e{n}" for n in range(30)],
+                                      blocked=[[f"b{n}", "x"] for n in range(30)]))
+        self.assertEqual(len(found.answered), websearch.MAX_ENGINES)
+        self.assertEqual(len(found.blocked), websearch.MAX_ENGINES)
+
+    def test_a_list_that_isnt_one_still_counts_as_blocked(self):
+        """find() took any unresponsive_engines that wasn't empty as engines not answering."""
+        for odd in ("brave", {"brave": "x"}, 1):
+            with self.subTest(odd=odd):
+                body = json.dumps({"results": [], "unresponsive_engines": odd}).encode()
+                self.assertEqual(self.search(body).blocked, ((websearch.UNNAMED, ""),))
+                with self.assertRaises(RuntimeError) as caught:
+                    websearch.find("linux", config_for(FakeSearx(self, body=body)))
+                self.assertEqual(str(caught.exception), websearch.NO_ENGINES)
+        for empty in (None, [], "", {}, 0):
+            with self.subTest(empty=empty):
+                body = json.dumps({"results": [], "unresponsive_engines": empty}).encode()
+                self.assertEqual(self.search(body).blocked, ())
+
+
+class Doctor(unittest.TestCase):
+    def doctor(self, fake, set_in_settings=True):
+        """Left empty in Settings, the search server is the voice server's host on PORT, which
+        is pointed at the fake: nothing on this computer's own port 8888 is asked."""
+        if set_in_settings:
+            return websearch.doctor(config_for(fake))
+        with mock.patch.object(websearch, "PORT", fake.port):
+            return websearch.doctor({**DEFAULTS, "search_server": "", "server": "127.0.0.1:9"})
+
+    def test_all_engines_answering(self):
+        fake = FakeSearx(self, body=answering("bing", "brave", "duckduckgo"))
+        self.assertEqual(self.doctor(fake),
+                         (True, f"{fake.server}: results from bing, brave, duckduckgo"))
+
+    def test_one_fixed_search_and_nothing_else(self):
+        fake = FakeSearx(self, body=answering("bing"))
+        self.doctor(fake)
+        self.assertEqual(len(fake.requests), 1)
+        self.assertEqual(fake.query()["q"], [websearch.DOCTOR_QUERY])
+
+    def test_blocked_engines_fail_and_are_named(self):
+        """What it said on 2026-12-19, as near as a fake can."""
+        fake = FakeSearx(self, body=answering("bing", blocked=[
+            ["brave", "Suspended: too many requests"], ["duckduckgo", "CAPTCHA"]]))
+        self.assertEqual(self.doctor(fake), (False, (
+            f"{fake.server}: engines blocked: brave (Suspended: too many requests), "
+            "duckduckgo (CAPTCHA); results from bing")))
+        fake = FakeSearx(self, body=answering(blocked=[["brave", ""]]))
+        self.assertEqual(self.doctor(fake), (False, f"{fake.server}: engines blocked: brave; no results"))
+
+    def test_one_engine_blocked_beside_others_passes_and_is_named(self):
+        """What it said after Yahoo was added on 2026-12-19: DuckDuckGo refuses the owner's
+        server nearly all the time, and the search works without it."""
+        fake = FakeSearx(self, body=answering("yahoo", "bing", "brave", blocked=[
+            ["duckduckgo", "CAPTCHA"]]))
+        self.assertEqual(self.doctor(fake), (True, (
+            f"{fake.server}: results from yahoo, bing, brave; blocked: duckduckgo (CAPTCHA)")))
+
+    def test_mostly_blocked_is_as_many_blocked_as_answered(self):
+        found = lambda answered, blocked: websearch.Found([], answered, tuple((b, "") for b in blocked))
+        self.assertFalse(found(("bing",), ()).mostly_blocked)
+        self.assertFalse(found(("yahoo", "bing"), ("duckduckgo",)).mostly_blocked)
+        self.assertTrue(found(("bing",), ("duckduckgo",)).mostly_blocked)
+        self.assertTrue(found(("bing",), ("brave", "duckduckgo")).mostly_blocked)
+        self.assertTrue(found((), ("brave",)).mostly_blocked)
+
+    def test_nothing_found_fails(self):
+        fake = FakeSearx(self, results=[])
+        self.assertEqual(self.doctor(fake), (False, f"{fake.server}: a test search found nothing"))
+
+    def test_json_turned_off_fails_wherever_it_is(self):
+        for set_in_settings in (True, False):
+            fake = FakeSearx(self, status=403)
+            passed, detail = self.doctor(fake, set_in_settings)
+            self.assertFalse(passed)
+            self.assertIn("needs json in formats", detail)
+
+    def test_none_where_it_would_be_looked_for_passes(self):
+        """A search server is optional: server/ doesn't set one up."""
+        fake = FakeSearx(self)
+        fake.close()
+        passed, detail = self.doctor(fake, set_in_settings=False)
+        self.assertTrue(passed)
+        self.assertEqual(detail, f"none at {fake.server}, so facts come only from "
+                                 "Wikipedia, and web search and research can't work")
+        fake.http.shutdown = fake.http.server_close = lambda: None
+
+    def test_an_address_edited_into_something_else_fails_without_a_traceback(self):
+        for odd in (5, ["searx:8888"], {"host": "searx"}):
+            with self.subTest(odd=odd):
+                self.assertEqual(websearch.doctor({**DEFAULTS, "search_server": odd}), (
+                    False, "the search server address in config.json isn't one Tux can use"))
+
+    def test_one_set_in_settings_that_cant_be_reached_fails(self):
+        fake = FakeSearx(self)
+        fake.close()
+        self.assertEqual(self.doctor(fake), (False, f"can't be reached at {fake.server}"))
+        fake.http.shutdown = fake.http.server_close = lambda: None
+
+
 class HostileResults(unittest.TestCase):
     def test_control_tokens_and_tags_do_not_reach_the_model(self):
         result = HANDLERS["web.search"]({"query": "x"}, config_for(FakeSearx(self, results=[hit(
