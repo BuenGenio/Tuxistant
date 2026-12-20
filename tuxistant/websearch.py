@@ -26,7 +26,17 @@ MAX_HITS = 8            # research looks further down the list for pages it can 
 MAX_TITLE_CHARS = 90
 MAX_SNIPPET_CHARS = 180
 MAX_SITE_CHARS = 60
+MAX_ENGINES = 12
+MAX_REASON_CHARS = 40
 USER_AGENT = "Tuxistant"
+# An engine's name as SearXNG spells them. The doctor prints names and reasons, which are the
+# server's words, so a name that doesn't look like one is shown as UNNAMED and a reason keeps
+# only plain characters: no escape sequence reaches the terminal.
+ENGINE = re.compile(r"[a-z0-9][a-z0-9 ._-]{0,29}", re.I)
+NOT_PLAIN = re.compile(r"[^A-Za-z0-9 .,:'()/-]")
+UNNAMED = "unnamed"
+# One plain word, the same for everyone, so the doctor's search says nothing about anyone.
+DOCTOR_QUERY = "linux"
 
 FAILED = "The search server can't be reached right now."
 NO_JSON = "The search server refused that. It needs JSON output turned on."
@@ -40,6 +50,20 @@ class Hit(NamedTuple):
     site: str
     snippet: str
     url: str
+
+
+class Found(NamedTuple):
+    hits: list[Hit]
+    answered: tuple[str, ...]               # engines named on a result
+    blocked: tuple[tuple[str, str], ...]    # (engine, reason): the server said it didn't answer
+
+    @property
+    def mostly_blocked(self) -> bool:
+        """As many engines blocked as answered, as on 2026-12-19, when Brave and DuckDuckGo were
+        blocked and Bing's hits were about one word of the question. One engine that refuses a
+        home connection for good, as DuckDuckGo does, beside others that answer, isn't a broken
+        search, and blaming the server then would hide a plain "I don't know"."""
+        return bool(self.blocked) and len(self.blocked) >= len(self.answered)
 
 
 def _base(config) -> str:
@@ -108,12 +132,80 @@ def _request(query: str, config) -> dict:
     return data
 
 
-def find(query: str, config) -> list[Hit]:
+def _engine(name) -> str:
+    name = name.strip() if isinstance(name, str) else ""
+    return name if ENGINE.fullmatch(name) else UNNAMED
+
+
+def _reason(reason) -> str:
+    return " ".join(NOT_PLAIN.sub(" ", clean(str(reason), MAX_REASON_CHARS)).split())
+
+
+def _answered(results) -> tuple[str, ...]:
+    names = {}
+    for result in results if isinstance(results, list) else []:
+        engines = result.get("engines") if isinstance(result, dict) else None
+        for name in engines if isinstance(engines, list) else []:
+            names.setdefault(_engine(name), None)
+    return tuple(names)[:MAX_ENGINES]
+
+
+def _blocked(engines) -> tuple[tuple[str, str], ...]:
+    """SearXNG's unresponsive_engines, [name, reason] pairs. Anything else that isn't empty still
+    counts as one engine that didn't answer, as find() has always taken it."""
+    if not engines:
+        return ()
+    if not isinstance(engines, list):
+        return ((UNNAMED, ""),)
+    pairs = []
+    for entry in engines[:MAX_ENGINES]:
+        parts = entry if isinstance(entry, (list, tuple)) else [entry]
+        pairs.append((_engine(parts[0]) if parts else UNNAMED,
+                      _reason(parts[1]) if len(parts) > 1 else ""))
+    return tuple(pairs)
+
+
+def search(query: str, config) -> Found:
+    """The hits, with what the server said of its engines, for a caller that has to tell an empty
+    answer from a broken search: a blocked engine still leaves the others' hits, which may be
+    nothing to do with the question."""
     data = _request(query, config)
-    hits = _hits(data.get("results"))
-    if not hits and data.get("unresponsive_engines"):
+    results = data.get("results")
+    return Found(_hits(results), _answered(results), _blocked(data.get("unresponsive_engines")))
+
+
+def find(query: str, config) -> list[Hit]:
+    found = search(query, config)
+    if not found.hits and found.blocked:
         raise RuntimeError(NO_ENGINES)
-    return hits
+    return found.hits
+
+
+def doctor(config) -> tuple[bool, str]:
+    """One search of DOCTOR_QUERY. A search server is optional, so none at the default address
+    passes. One set in Settings that can't be reached fails, and so does one that refuses JSON or
+    has as many engines blocked as answering. Blocked engines are named either way, as it did."""
+    try:
+        where = urllib.parse.urlsplit(_base(config)).netloc
+    except (AttributeError, TypeError, ValueError):     # config.json edited by hand
+        return False, "the search server address in config.json isn't one Tux can use"
+    try:
+        found = search(DOCTOR_QUERY, config)
+    except RuntimeError as e:
+        if str(e) == NO_JSON:
+            return False, (f"{where} refused the search: it needs json in formats under "
+                           "search: in its settings.yml")
+        if config["search_server"]:
+            return False, f"can't be reached at {where}"
+        return True, (f"none at {where}, so facts come only from Wikipedia, and web search and "
+                      "research can't work")
+    answered = "results from " + ", ".join(found.answered) if found.answered else "no results"
+    blocked = ", ".join(f"{name} ({why})" if why else name for name, why in found.blocked)
+    if found.mostly_blocked:
+        return False, f"{where}: engines blocked: {blocked}; {answered}"
+    if not found.hits:
+        return False, f"{where}: a test search found nothing"
+    return True, f"{where}: {answered}" + (f"; blocked: {blocked}" if blocked else "")
 
 
 def _sentence(text: str) -> str:

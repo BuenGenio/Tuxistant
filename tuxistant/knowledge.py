@@ -15,7 +15,10 @@ it, as refusing those would refuse facts too.
 
 Wikipedia goes first, as its answers were never wrong. Its search matches words, though, so
 "the rarest element" finds lists and never reaches Astatine. Web search finds that sort of thing,
-so it gets a turn when Wikipedia has no answer. What neither clearly says, Tux doesn't know.
+so it gets a turn when Wikipedia has no answer. What neither clearly says, Tux doesn't know, and
+when the web search didn't work, or the search server said some of its engines didn't answer, it
+says that instead: engines block a home server for hours, and the hits left can be about one word
+of the question, so a broken search would otherwise be heard as a fact nobody wrote down.
 Sums are worked out here: no page holds them, and the model once answered one in Chinese.
 
 Text from the web only reaches a model with no tools, and only its words are read, so a hostile
@@ -54,6 +57,8 @@ ANSWER_S = 20
 
 NOT_CLEAR = "I didn't catch the question."
 DONT_KNOW = "I couldn't find that, so I don't know."
+BLOCKED = "I couldn't find that. My search server can't reach some of its search engines right now."
+NO_WEB = "I couldn't find that on Wikipedia, and the web search failed."
 NO_LOOKUP = "I can't look that up right now."
 TOO_SLOW = "The model took too long to answer"
 # On a normal turn the voice model picks this tool for "Is the front door locked?" too. It reads
@@ -425,10 +430,12 @@ async def _wikipedia(question: str, _config) -> str:
     return "\n".join(f"- {title}: {extract}" for title, extract in pages)
 
 
-async def _web(question: str, config) -> str:
-    hits = await asyncio.wait_for(asyncio.to_thread(websearch.find, _terms(question), config),
-                                  websearch.TIMEOUT_S + 2)
-    return "\n".join(f"- {hit.title}: {hit.snippet}" for hit in hits[:WEB_RESULTS])
+async def _web(question: str, config) -> tuple[str, bool]:
+    """The results, and whether the search server had as many engines blocked as answering."""
+    found = await asyncio.wait_for(asyncio.to_thread(websearch.search, _terms(question), config),
+                                   websearch.TIMEOUT_S + 2)
+    results = "\n".join(f"- {hit.title}: {hit.snippet}" for hit in found.hits[:WEB_RESULTS])
+    return results, found.mostly_blocked
 
 
 async def _grounded(question: str, results: str, config) -> str:
@@ -443,17 +450,19 @@ async def _grounded(question: str, results: str, config) -> str:
 
 
 async def _look_up(question: str, config) -> str:
-    reached = False
-    for search in (_wikipedia, _web):
-        try:
-            results = await search(question, config)
-        except (TimeoutError, RuntimeError):
-            continue
-        reached = True
-        said = await _grounded(question, results, config) if results else ""
-        if said:
-            return said
-    return DONT_KNOW if reached else NO_LOOKUP
+    try:
+        pages = await _wikipedia(question, config)
+    except (TimeoutError, RuntimeError):
+        pages = None    # not reached, which "" (no page found) is not
+    said = await _grounded(question, pages, config) if pages else ""
+    if said:
+        return said
+    try:
+        results, blocked = await _web(question, config)
+    except (TimeoutError, RuntimeError):
+        return NO_LOOKUP if pages is None else NO_WEB
+    said = await _grounded(question, results, config) if results else ""
+    return said or (BLOCKED if blocked else DONT_KNOW)
 
 
 def _question(args: dict) -> str:

@@ -144,8 +144,8 @@ A recipe's request is one of these. Its handler returns an `Ask` written by `tux
 
 1. `calculate()`, for a sum. It turns the words into an expression and walks the parsed tree, which holds only numbers and arithmetic. Nothing is evaluated.
 2. Wikipedia's API, on the words that matter: five pages, 1200 characters of each.
-3. Web search through SearXNG. Wikipedia's search matches words, so "the rarest element" never reaches Astatine.
-4. "I couldn't find that, so I don't know."
+3. Web search through SearXNG. Wikipedia's search matches words, so "the rarest element" never reaches Astatine. It uses `websearch.search()`, which returns the hits with the engines named on them (`answered`) and SearXNG's `unresponsive_engines` (`blocked`, as `(name, reason)` pairs). `find()`, which research and `web.search` use, is unchanged: it raises `NO_ENGINES` when nothing came back and some engines didn't answer.
+4. When neither answered, which part failed: `BLOCKED`, "I couldn't find that. My search server can't reach some of its search engines right now.", when the search server listed as many engines as not answering as there were engines named on its hits (`Found.mostly_blocked`), as one engine that refuses a home connection for good, such as DuckDuckGo, beside others that answer, is no broken search; `NO_WEB`, "I couldn't find that on Wikipedia, and the web search failed.", when Wikipedia was reached and the web search failed or timed out; `NO_LOOKUP`, "I can't look that up right now.", when neither was reached; otherwise `DONT_KNOW`, "I couldn't find that, so I don't know." No engine name or reason is spoken: they are the server's words.
 
 Steps 2 and 3 hand the results to a model with no tools, told to answer only from them or say "I don't know". Nothing is answered from memory. With `fact_lookup` off, the only call is the model with no tools, and nothing leaves your server.
 

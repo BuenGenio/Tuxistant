@@ -196,6 +196,12 @@ def registry_line(config) -> tuple[bool, str]:
     return browse.doctor(config, registry.STATE_DIR, user_skills())
 
 
+def web_search_line(config) -> tuple[bool, str]:
+    """One search of a fixed word, through the search server the daemon would use."""
+    from . import websearch
+    return websearch.doctor(config)
+
+
 def checks(config) -> list[tuple[bool, str, str]]:
     """(passed, what, detail) for each thing Tuxistant depends on."""
     missing = missing_packages()
@@ -222,6 +228,7 @@ def checks(config) -> list[tuple[bool, str, str]]:
     sandbox, sandbox_detail = sandbox_ready(config, host)
     problems = skill_problems(config, host)
     shared, shared_detail = registry_line(config)
+    searching, search_detail = web_search_line(config)
     return [
         (True, "Python modules present", ""),
         (reachable, "server reachable", server),
@@ -235,6 +242,7 @@ def checks(config) -> list[tuple[bool, str, str]]:
         (True, "calendar available", "" if calendars.available() else
          "not installed: the calendar needs evolution-data-server and gir1.2-ecal-2.0"),
         (True, "mail search available", mail_detail(config)),
+        (searching, "web search", search_detail),
         (extension_installed(), "GNOME extension installed", EXTENSION),
         (extension_enabled(), "GNOME extension enabled", EXTENSION),
         (daemon_activatable(), "daemon can be started", BUS_NAME),

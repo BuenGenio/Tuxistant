@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tests.mail_index import build  # noqa: E402
 from tests.test_daemon_fakes import FakeSpeech  # noqa: E402
 from tuxistant import __main__ as cli  # noqa: E402
-from tuxistant import goamail, mail  # noqa: E402
+from tuxistant import goamail, mail, websearch  # noqa: E402
 from tuxistant.config import Config  # noqa: E402
 
 
@@ -29,10 +29,13 @@ class Doctor(unittest.TestCase):
             "TUXISTANT_FN_HELPER": str(self.folder / "tuxistant-fn")})
         patcher.start()
         self.addCleanup(patcher.stop)
-        # The real gsettings would read the session of whoever runs the tests, and the real
-        # profiles would be someone's mail.
+        # The real gsettings would read the session of whoever runs the tests, the real
+        # profiles would be someone's mail, and a real search would go out through whatever
+        # answers on this computer's port 8888.
+        self.searches = []
         for target, name, value in ((cli, "shell_setting", self.shell_setting),
-                                    (mail, "ROOTS", (str(self.folder / "mail"),))):
+                                    (mail, "ROOTS", (str(self.folder / "mail"),)),
+                                    (websearch, "search", self.search)):
             patcher = mock.patch.object(target, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -40,6 +43,13 @@ class Doctor(unittest.TestCase):
 
     def shell_setting(self, key):
         return self.settings.get(key, "")
+
+    def search(self, query, _config):
+        self.searches.append(query)
+        found = getattr(self, "found", None)
+        if found is None:
+            raise RuntimeError(websearch.FAILED)
+        return found
 
     def config(self, port, key="good"):
         config = Config(self.folder / "config.json")
@@ -63,6 +73,31 @@ class Doctor(unittest.TestCase):
         self.assertTrue(results["speech to text model present"])
         self.assertTrue(results["Fn helper running"], "holding Fn is optional")
         self.assertFalse(results["GNOME extension installed"])
+
+    def web_line(self) -> tuple[bool, str]:
+        return next((passed, detail) for passed, what, detail in cli.checks(self.config(9))
+                    if what == "web search")
+
+    def test_the_web_search_line(self):
+        hit = websearch.Hit("Linux", "kernel.org", "The kernel.", "https://kernel.org/")
+        self.assertEqual(self.web_line(), (True, (
+            "none at 127.0.0.1:8888, so facts come only from Wikipedia, and web search and "
+            "research can't work")), "a search server is optional")
+        self.found = websearch.Found([hit], ("bing",), ())
+        self.assertEqual(self.web_line(), (True, "127.0.0.1:8888: results from bing"))
+        self.found = websearch.Found([hit], ("bing",), (("brave", "CAPTCHA"),))
+        self.assertEqual(self.web_line(), (False, (
+            "127.0.0.1:8888: engines blocked: brave (CAPTCHA); results from bing")))
+        self.assertEqual(self.searches, [websearch.DOCTOR_QUERY] * 3, "one search a run")
+
+    def test_blocked_engines_make_doctor_fail(self):
+        self.found = websearch.Found([], (), (("brave", "Suspended: too many requests"),))
+        out = io.StringIO()
+        with mock.patch.object(cli, "Config", return_value=self.config(self.fake().port)), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(cli.doctor(), 1)
+        self.assertIn("FAIL  web search  127.0.0.1:8888: engines blocked: brave "
+                      "(Suspended: too many requests); no results", out.getvalue())
 
     def mail_line(self, on=True) -> str:
         config = self.config(9)
