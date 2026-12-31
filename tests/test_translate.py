@@ -23,7 +23,7 @@ from tuxistant.config import DEFAULTS  # noqa: E402
 from tuxistant.gate import Ask, Session, Speak  # noqa: E402
 from tuxistant.realtime import RealtimeError  # noqa: E402
 from tuxistant.skills import Skills, leaves_home, reads_private  # noqa: E402
-from tuxistant.translate import FAILED, LANGUAGES, VOICES, find_language  # noqa: E402
+from tuxistant.translate import BETTER_VOICES, FAILED, LANGUAGES, VOICES, find_language  # noqa: E402
 
 HELLO = "Добрий день"
 UK = VOICES["uk"]
@@ -208,6 +208,17 @@ class Text(Translating):
         self.assertEqual(result, {"done": True, "language": "Japanese", "spoken": False})
         self.assertEqual(session.after, [Speak(HELLO)])
         self.list_models.assert_not_called()
+
+    async def test_the_better_ukrainian_voice_is_taken_when_the_server_has_it(self):
+        self.translator()
+        better = BETTER_VOICES["uk"]
+        self.list_models.return_value = [UK, better, "tux-voice"]
+        result, session = await self.text(text="hi", to="uk")
+        self.assertTrue(result["spoken"])
+        self.assertEqual(session.after, [Speak(HELLO, better, better)])
+
+    def test_a_better_voice_belongs_to_a_language_that_has_one_already(self):
+        self.assertLessEqual(set(BETTER_VOICES), set(VOICES))
 
     async def test_languages_that_share_a_voice(self):
         self.translator()

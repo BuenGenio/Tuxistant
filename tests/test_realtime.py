@@ -576,6 +576,22 @@ class Speech(Case):
         self.assertEqual(len(pcm), 2 * 2400)
         self.assertEqual(http.requests[0]["model"], "voice-uk-lada-x-low")
 
+    async def test_a_ukrainian_voice_is_given_words_for_what_it_would_skip(self):
+        http = FakeSpeech(body=wav(tone(0.1)))
+        self.addCleanup(http.close)
+        for model in ("voice-uk-lada-x-low", "voice-uk_UA-ukrainian_tts-medium"):
+            await speech(self.config(http.port), "Tux: зустріч о 10:30, 6°.", "", model)
+        self.assertEqual([r["input"] for r in http.requests],
+                         ["Такс: зустріч о десятій тридцять, шість градусів."] * 2)
+
+    async def test_every_other_voice_gets_the_text_as_it_is(self):
+        http = FakeSpeech(body=wav(tone(0.1)))
+        self.addCleanup(http.close)
+        written = "Meeting at 10:30, 6°. Зустріч о 10:30."
+        await speech(self.config(http.port), written, "af_nicole")
+        await speech(self.config(http.port), written, "", "voice-ru_RU-irina-medium")
+        self.assertEqual([r["input"] for r in http.requests], [written, written])
+
     def test_list_models(self):
         http = FakeSpeech()
         self.addCleanup(http.close)
