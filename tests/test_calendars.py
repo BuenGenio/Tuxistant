@@ -292,6 +292,32 @@ class Adding(WithFake):
         self.fake.read_only.add("local")
         self.assertIn("Family", goes_to(), "a default that can't be changed is passed over")
 
+    def test_a_name_with_punctuation_is_said_as_its_words(self):
+        def goes_to(said):
+            return self.ask(title="X", day="tomorrow", calendar=said).detail.splitlines()[-1]
+
+        def a_calendar(uid, name):
+            self.fake.listed.append({"id": uid, "name": name, "account": "me@example.org",
+                                     "shown": True, "default": False})
+            self.fake.held[uid] = []
+
+        a_calendar("team", "Work/Team")
+        a_calendar("anns", "Ann's")
+        for said in ("work", "my Team calendar", "work team", "Work/Team", "the work-team one"):
+            with self.subTest(said):
+                self.assertEqual(goes_to(said), "Calendar: Work/Team (me@example.org)")
+        for said in ("Ann's", "Anns", "Ann’s calendar"):
+            with self.subTest(said):
+                self.assertEqual(goes_to(said), "Calendar: Ann's (me@example.org)")
+        a_calendar("work", "Work")
+        self.assertEqual(goes_to("work"), "Calendar: Work (me@example.org)",
+                         "a calendar called just that wins over one that holds the word")
+        self.assertEqual(goes_to("team"), "Calendar: Work/Team (me@example.org)")
+        a_calendar("club", "Club (team)")
+        with self.assertRaisesRegex(ValueError, "which calendar team is"):
+            goes_to("team")
+        self.assertIn("Personal", goes_to("?"), "no word in it: as if none was named")
+
     def test_a_calendar_it_cannot_use(self):
         with self.assertRaisesRegex(ValueError, "can't be changed"):
             self.ask(title="X", day="tomorrow", calendar="holidays in ukraine")

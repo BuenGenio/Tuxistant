@@ -2,7 +2,7 @@
 
 ## Not yet released
 
-Six changes reach what 0.11.0 already did:
+Seven changes reach what 0.11.0 already did:
 
 - A Fn hold just after the computer wakes no longer loses its words. A server that can't be reached, as refused, with no such name or with no route, is tried again for 10 seconds after you let go, looking its name up afresh each time, and the words wait. So when the server really is down the error comes about 10 seconds late. A refused key, a server error or a timeout still comes at once. On 2026-12-06 a hold 9 seconds after a wake said "Cannot reach the server" and its words were lost. Tested with a stand-in server that comes up late; not yet tried on a real desktop. Dictation doesn't try again yet.
 - Each failed turn is one `turn failed` line in the journal, where it was two, and a server that can't be reached is named with what the system said, such as the address it tried.
@@ -10,6 +10,7 @@ Six changes reach what 0.11.0 already did:
 - Media control says a player you named isn't open, "FreeTube isn't open.", rather than "no media player is open".
 - Facts: when the search server says as many of its engines didn't answer as did, and nothing found answers the question, Tux says "I couldn't find that. My search server can't reach some of its search engines right now.", and when Wikipedia was reached but the web search didn't answer, "I couldn't find that on Wikipedia, and the web search failed.", where both said "I couldn't find that, so I don't know." One engine that refuses for good, beside others that answer, still gives a plain "I don't know". On 2026-12-19 two engines were blocked and the third's hits were about one word of the question, and a fact went unanswered as if nobody had written it down. No engine's name or the server's reason is spoken. Research and web search are unchanged. Tested with a made-up search server; not yet heard on a real desktop.
 - `tuxistant doctor` has a `web search` line: one search for the word "linux" through the search server, naming the engines that answered and those that didn't, with the server's reason. It fails when the server set in Settings can't be reached, refuses JSON, or has as many engines blocked as answering.
+- Calendar: a calendar is named by the words of its name, whatever punctuation joins them. "My work calendar" finds one called "Work/Team", and "Anns" finds "Ann's". Names were split at spaces only, so "work/team" was a single word that nothing said aloud could match: on 2026-12-31 a calendar with a slash in its name could not be named. A calendar called exactly what you said now wins over one whose name only holds the word, so "work" is Work beside Work/Team, where Tux used to say it didn't know which was meant. Tested with a stand-in calendar list and as a dry run on real calendars that wrote nothing; not yet tried by voice.
 
 After updating, restart the daemon with `systemctl --user restart tuxistant`, or log out and back in. The extension is unchanged.
 
