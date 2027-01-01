@@ -275,6 +275,7 @@ class Realtime:
 
     async def say(self, text: str):
         """Hold turn: what the user said, as words. A reply to it is just like a reply to audio."""
+        self.session.hears(text)
         await self._send({"type": "conversation.item.create", "item": {
             "type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}})
         await self._send({"type": "response.create"})
@@ -314,10 +315,13 @@ class Realtime:
             return
         kind = event.get("type")
         if kind == "input_audio_buffer.speech_started":
+            self.session.hears(None)
             self.on_event(("speech_started",))
         elif kind == "input_audio_buffer.committed":
             self.on_event(("committed",))
         elif kind == "conversation.item.input_audio_transcription.completed":
+            if not self.hold:       # a hold's words come through say()
+                self.session.hears(event["transcript"])
             self.on_event(("heard", event["transcript"]))
         elif kind == "response.function_call_arguments.done":
             await self._run_tool(event["name"], event["arguments"], event["call_id"])

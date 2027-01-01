@@ -211,14 +211,14 @@ class Turns(ClientCase):
     async def test_two_calls_in_one_response_ask_for_one_reply(self):
         async def script(c):
             await c.tool_call(call_id="a")
-            await c.tool_call("disk_usage", "b", '{"path": "/"}')
+            await c.tool_call(call_id="b")
             await c.done()
             await c.expect("response.create")
             await c.reply()
 
         server, _ = await self.turn(script)
         await self.next("done")
-        self.assertEqual(self.skills.ran, ["time_now", "disk_usage"])
+        self.assertEqual(self.skills.ran, ["time_now", "time_now"])
         self.assertEqual(server.conn.types().count("conversation.item.create"), 2)
         self.assertEqual(server.conn.types().count("response.create"), 1)
 

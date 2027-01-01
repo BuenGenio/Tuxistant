@@ -85,6 +85,7 @@ async def turn(text):
         cards.append((ask.level, ask.title, ask.detail[:120].replace("\n", " | ")))
         return False
     session = Session(skills, decline)
+    session.hears(text)     # as the turn does: whose.py reads it
     async with websockets.connect(url, additional_headers={"Authorization": "Bearer " + KEY}, max_size=None) as ws:
         while json.loads(await ws.recv())["type"] != "session.created":
             pass

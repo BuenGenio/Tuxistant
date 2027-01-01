@@ -9,7 +9,6 @@ import asyncio
 import functools
 import inspect
 import json
-import shutil
 import time
 from pathlib import Path
 
@@ -64,14 +63,6 @@ def _time_now(_args, _config, _session=None):
             "timezone": time.strftime("%Z")}
 
 
-def _disk_usage(args, _config, _session=None):
-    path = str(Path(args.get("path") or "~").expanduser())
-    usage = shutil.disk_usage(path)
-    gb = 1000 ** 3
-    return {"path": path, "free_gb": round(usage.free / gb, 1), "used_gb": round(usage.used / gb, 1),
-            "total_gb": round(usage.total / gb, 1)}
-
-
 def _plain(handler):
     """For handlers that do not care which conversation they are in. Wrapped, so Settings names
     the module the code is really in."""
@@ -111,7 +102,7 @@ SET_UP = {"home.set": homeassistant.configured, "home.status": homeassistant.con
 
 # A handler takes (args, config, session) and returns a dict, or an Ask. One defined with async
 # def runs on the event loop and may use the session's confirm, busy, selection and execute.
-HANDLERS = {"time.now": _time_now, "disk.usage": _disk_usage,
+HANDLERS = {"time.now": _time_now,
             "weather.forecast": _plain(livedata.weather),
             "news.headlines": _plain(livedata.headlines),
             **apps.HANDLERS, **calendars.HANDLERS, **files.HANDLERS, **mail.HANDLERS,

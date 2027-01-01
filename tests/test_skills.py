@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from tuxistant.config import DEFAULTS  # noqa: E402
-from tuxistant.gate import Session  # noqa: E402
+from tuxistant.gate import APP_SAYS, Session  # noqa: E402
 from tuxistant.skillhost import offline  # noqa: E402
 from tuxistant.skills import ASKS_FIRST, REACHES, SENDS, Skills, risk_of  # noqa: E402
 
@@ -94,9 +94,10 @@ class Runtime(unittest.TestCase):
         self.assertEqual(self.act("time.now", "")[0], "time.now")
 
     def test_disk_usage(self):
+        """The app says the figures. The model is given none to tell as another machine's."""
         action, result = self.act("disk_usage", '{"path": "/"}')
         self.assertEqual(action, "disk.usage")
-        self.assertGreater(result["total_gb"], 0)
+        self.assertEqual(result, {APP_SAYS: True})
 
     def test_failures_are_results_the_model_can_speak(self):
         for tool, arguments in (("nope", "{}"), ("time_now", "not json"), ("time_now", "null"),

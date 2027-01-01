@@ -406,6 +406,8 @@ Move site claims from Soon to Now only after the matching check passes.
 
 - `file.find` ranking is weak for words common in unpacked archives, such as "tax return", and `JUNK_FOLDERS` was partly shaped by this machine.
 - A folder scan stops after 12 seconds, so on a big home folder the order is approximate and the answer says so.
+- Disk space, uptime, memory and the other facts are read on this computer only. Your server is asked what runs on it and nothing else, and no other machine is asked anything, so a question about their disks gets a refusal. Reading the server's over the same ssh, with one more fixed command, would be the next step.
+- A program's or a drive's name that the model takes for a machine, as in "Is Firefox eating all my memory?", gets that refusal too.
 - Commands that need the real network or process list run with a click, because the sandbox hides both. Common questions are covered by `system.info` and `system.running`.
 - In the sandbox hidden folders look empty, so `du ~` and `find ~` undercount with no warning. `disk.folders` counts them properly. Naming a hidden folder gets a card.
 - Sandboxed `git status` loses what lives in `.git/config`, such as the upstream line, and dirty submodules don't show.

@@ -1,15 +1,18 @@
 """Facts about this computer and its folders. These read the system directly: the shell sandbox
 hides the network and other processes, so it would give confident wrong answers here."""
+import asyncio
 import json
+import math
 import os
 import platform
 import re
+import shutil
 import stat
 import subprocess
 import time
 from pathlib import Path
 
-from . import serverstatus
+from . import serverstatus, whose
 from .files import _size, _tilde, resolve
 from .gate import APP_SAYS, Session, Speak, shown
 
@@ -74,7 +77,7 @@ def _ip(tailscale: bool = False) -> dict:
 def _memory() -> str:
     fields = dict(re.findall(r"^(\w+):\s+(\d+) kB", Path("/proc/meminfo").read_text(), re.M))
     total, free = int(fields["MemTotal"]) * 1024, int(fields["MemAvailable"]) * 1024
-    return f"{_size(total - free)} of {_size(total)} in use"
+    return f"{_size(free)} free, {_size(total - free)} of {_size(total)} in use"
 
 
 def _cpu() -> str:
@@ -355,6 +358,7 @@ def running(args: dict, config, session=None) -> dict:
     read-only tools, and this needs the real system, which the shell sandbox hides."""
     session = session if session is not None else Session()
     if _from_the_server(args, config):
+        session.elsewhere = True        # "and its memory?" next is about the server
         return _on_the_server(args, config, session)
     name, on = _said(args.get("name")), _said(args.get("on"))
     # Here on_server means the server in Settings is this computer, which "my server" means,
@@ -401,6 +405,95 @@ def info(args: dict, config, _session=None) -> dict:
     wanted = [about] if about in FACTS else list(FACTS)    # a model that invents a word gets it all
     return {name: _ip(_says_tailscale(config)) if name == "ip" else FACTS[name]()
             for name in wanted}
+
+
+# How each fact is said. The app says them, always as this computer's: the model gave them as the
+# figures of whatever machine was asked about, and "28 GB of 32 in use" as 28 GB free.
+SAID = {
+    "uptime": "This computer has been on for {}.",
+    "memory": "This computer's memory: {}.",
+    "cpu": "This computer's processor is {}.",
+    "battery": "This computer's battery: {}.",
+    "wifi": "This computer's Wi-Fi: {}.",
+    "os": "This computer runs {}.",
+}
+IN_SHORT = ("uptime", "memory", "cpu")      # for "how is my computer doing", which names no fact
+
+
+def _said_ip(ip: dict) -> str:
+    if "connection" not in ip:
+        return "This computer isn't connected to a network."
+    said = f"This computer's IP address is {ip['address']}."
+    return said + (f" On Tailscale it is {ip['tailscale']}." if ip.get("tailscale") else "")
+
+
+def said(facts: dict) -> str:
+    """What info() found, as sentences that say whose figures they are."""
+    sentences = []
+    for name, value in facts.items():
+        if name == "ip":
+            sentences.append(_said_ip(value))
+        elif name == "busiest":
+            sentences.append("The busiest programs on this computer are "
+                             f"{', '.join(dict.fromkeys(value))}." if value else
+                             "I couldn't list the programs on this computer.")
+        else:
+            sentences.append(SAID[name].format(value))
+    return " ".join(sentences)
+
+
+def disk(path) -> str:
+    """How full the disk that holds a folder is. A name with no slash is looked for in the home
+    folder, not wherever the daemon was started."""
+    home = Path.home()
+    try:
+        folder = home / Path(str(path or "~")).expanduser()
+        usage = shutil.disk_usage(folder)
+    except (OSError, RuntimeError, ValueError):     # RuntimeError: ~ and nobody's name
+        raise ValueError(f"I can't find {shown(path, 60)} on this computer.") from None
+    # As df counts it: what only root may use is neither used nor free.
+    full = math.ceil(100 * usage.used / ((usage.used + usage.free) or 1))
+    which = "This computer's disk" if os.stat(folder).st_dev == os.stat(home).st_dev else \
+        f"On this computer, the disk with {shown(_tilde(folder), 60)}"
+    return f"{which} is {full} percent full: {_size(usage.free)} free of {_size(usage.total)}."
+
+
+def _tell(text: str, config, session) -> dict:
+    session.after.append(Speak(text, serverstatus.voice(config)))
+    return {APP_SAYS: True}
+
+
+async def tell_info(args: dict, config, session) -> dict:
+    """system.info, said by the app. Nothing is read for a request about another machine."""
+    if await whose.another(session, config):
+        return _tell(whose.ELSEWHERE, config, session)
+    about = args.get("about")
+    facts = [about] if about in FACTS else IN_SHORT
+    found = await asyncio.to_thread(lambda: [info({"about": name}, config) for name in facts])
+    return _tell(" ".join(map(said, found)), config, session)
+
+
+async def tell_disk(args: dict, config, session) -> dict:
+    """disk.usage, said by the app, as tell_info."""
+    if await whose.another(session, config, _folder_words(args.get("path"))):
+        return _tell(whose.ELSEWHERE, config, session)
+    return _tell(await asyncio.to_thread(disk, args.get("path")), config, session)
+
+
+def _folder_words(path) -> str:
+    """The name of a folder that is really here, which is no machine's name then."""
+    try:
+        folder = Path.home() / Path(str(path or "")).expanduser()
+        return folder.name if path and folder.is_dir() else ""
+    except (OSError, RuntimeError, ValueError):
+        return ""
+
+
+async def tell_folders(args: dict, config, session) -> dict:
+    """disk.folders. The model says it, with the folder's name in it."""
+    if await whose.another(session, config, _folder_words(args.get("folder"))):
+        return _tell(whose.ELSEWHERE, config, session)
+    return await asyncio.to_thread(folders, args, config, session)
 
 
 class _Tally:
@@ -481,4 +574,5 @@ def folders(args: dict, _config, session=None) -> dict:
     return result
 
 
-HANDLERS = {"system.info": info, "system.running": running, "disk.folders": folders}
+HANDLERS = {"system.info": tell_info, "system.running": running, "disk.usage": tell_disk,
+            "disk.folders": tell_folders}
