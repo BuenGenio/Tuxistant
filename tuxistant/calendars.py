@@ -39,6 +39,7 @@ MONTHS = ["january", "february", "march", "april", "may", "june", "july", "augus
 FILLER = re.compile(r"\b(?:the|on|of|this|coming|at|for|morning|afternoon|evening|night)\b")
 ORDINAL = re.compile(r"(?<=\d)(?:st|nd|rd|th)\b")
 CALENDAR_NOISE = {"my", "our", "a", "one", "calendar", "calendars"}
+NAME_WORD = re.compile(r"[^\W_]+")     # a name is said without its punctuation
 NEXT = {"next", "upcoming", "soon", "next event", "next meeting", "next appointment"}
 CLOCK = re.compile(r"(\d{1,2})(?:[:.h](\d{2}))?(?::\d{2})?\s*(am|pm)?")
 DURATION = re.compile(r"(\d+(?:\.\d+)?)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours)?")
@@ -377,15 +378,28 @@ def events(args: dict, _config, _session=None, now: datetime | None = None) -> d
     return _with({"when": when, "events": _by_day(found, first, last, now.date())}, problems)
 
 
+def _name_words(text) -> set[str]:
+    """A calendar's name as someone says it: "Work/Team" is work and team, "Ann's" is anns."""
+    return set(NAME_WORD.findall(_words(text).replace("'", "").replace("\u2019", "")))
+
+
+def _called(calendars: list[dict], words: set[str]) -> list[dict]:
+    """The calendars some words name: those called just that, or else each whose name holds them
+    all, so "work" is Work even beside Work/Team."""
+    names = [(calendar, _name_words(calendar["name"])) for calendar in calendars]
+    return ([calendar for calendar, name in names if name == words]
+            or [calendar for calendar, name in names if words <= name])
+
+
 def _target(backend, wanted, config) -> dict:
     """The calendar to add to: one the user named, then the one chosen in Settings, then the
     system's own default, then any that can be changed."""
     calendars = backend.calendars()
     if not calendars:
         raise ValueError(NO_CALENDARS)
-    words = set(_words(wanted).split()) - CALENDAR_NOISE
+    words = _name_words(wanted) - CALENDAR_NOISE
     if words:
-        named = [c for c in calendars if words <= set(_words(c["name"]).split())]
+        named = _called(calendars, words)
         if len(named) != 1:
             names = ", ".join(shown(c["name"], 40) for c in calendars)
             raise ValueError(f"I don't know which calendar {shown(wanted, 40)} is. "
