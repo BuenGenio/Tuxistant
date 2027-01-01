@@ -800,7 +800,8 @@ class Docs(unittest.TestCase):
                           if not any(hasattr(home, name) for home in homes)}, set())
 
     def test_a_reach_list_counts_its_items(self):
-        numbers = {"One": 1, "Two": 2, "Three": 3, "Four": 4, "Five": 5, "Six": 6}
+        numbers = {"One": 1, "Two": 2, "Three": 3, "Four": 4, "Five": 5, "Six": 6,
+                   "Seven": 7, "Eight": 8, "Nine": 9, "Ten": 10}
         counted = 0
         for heading, body in changelog_sections():
             said = re.search(r"(?m)^(\w+) changes? reach(?:es)? what [\d.]+ already did:\n\n"
