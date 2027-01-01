@@ -67,6 +67,10 @@ VOICES = {
     "zh": "voice-zh_CN-huayan-medium",
 }
 
+# A voice LocalAI's gallery lacks, so a server may not have it: taken when it is there, and the
+# one above otherwise. Whisper understands more of what this one says.
+BETTER_VOICES = {"uk": "voice-uk_UA-ukrainian_tts-medium"}
+
 _known: dict[str, set[str]] = {}    # models by server, for as long as the daemon runs
 _retry_at = 0.0
 
@@ -144,8 +148,10 @@ def _installed(config) -> set[str]:
 def _speak(text: str, target: str, config) -> Speak:
     if target == "en":
         return Speak(text, config["voice"])
-    model = VOICES.get(target.partition("-")[0])
-    if model and model in _installed(config):
+    language = target.partition("-")[0]
+    voices = [model for model in (BETTER_VOICES.get(language), VOICES.get(language)) if model]
+    model = voices and next((m for m in voices if m in _installed(config)), None)
+    if model:
         return Speak(text, model, model)    # Piper ignores voice, but empty means don't speak
     return Speak(text)
 

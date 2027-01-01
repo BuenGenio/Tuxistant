@@ -18,6 +18,7 @@ import wave
 import websockets
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
+from . import ukrainian
 from .audio import BYTES_PER_S, RATE
 from .config import valid_key
 from .gate import APP_SAYS, APPROVAL_WAIT_S, Ask, Session
@@ -432,8 +433,10 @@ def _resample(pcm: bytes, rate: int) -> bytes:
 
 
 def _synthesise(config, text: str, voice: str, model: str | None = None) -> bytes:
-    data = _request(config, "/v1/audio/speech",
-                    {"model": model or config["tts_model"], "voice": voice, "input": text})
+    model = model or config["tts_model"]
+    if ukrainian.is_voice(model):   # it skips digits and Latin words, so they are written out
+        text = ukrainian.spoken(text)
+    data = _request(config, "/v1/audio/speech", {"model": model, "voice": voice, "input": text})
     try:
         with wave.open(io.BytesIO(data)) as wav:
             if (wav.getnchannels(), wav.getsampwidth()) != (1, 2):
