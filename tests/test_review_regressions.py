@@ -22,7 +22,7 @@ from tests.test_daemon_fakes import CHUNK, Case, CountingSkills, FakeSpeech, ton
 from tuxistant import audio, controller, homeassistant, realtime, skills  # noqa: E402
 from tuxistant.config import Config, clean_server  # noqa: E402
 from tuxistant.fnclient import FnClient  # noqa: E402
-from tuxistant.gate import Ask, Speak  # noqa: E402
+from tuxistant.gate import APP_SAYS, Ask, Speak  # noqa: E402
 from tuxistant.history import History  # noqa: E402
 from tuxistant.realtime import Realtime, RealtimeError, _urls, list_models, speech  # noqa: E402
 
@@ -695,7 +695,7 @@ class Gates(Case):
             await rig.finished()
         actions = rig.history.recent()[0]["actions"]
         self.assertEqual([a["name"] for a in actions], ["time.now", "disk.usage"])
-        self.assertIn("total_gb", actions[1]["result"])
+        self.assertEqual(actions[1]["result"], {APP_SAYS: True})
 
     async def test_a_card_lands_on_the_action_that_asked_not_the_one_that_called_it(self):
         async def outer(_args, _config, session):

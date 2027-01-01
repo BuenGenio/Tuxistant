@@ -227,7 +227,7 @@ class EvaluationServer(unittest.TestCase):
 
     def test_each_tool_asks_before_it_reads_the_key(self):
         """Read and never imported: importing one would run it."""
-        for name in ("eval_routing", "eval_flows", "eval_facts"):
+        for name in ("eval_routing", "eval_flows", "eval_facts", "eval_whose"):
             with self.subTest(name):
                 source = (ROOT / "tools" / f"{name}.py").read_text()
                 self.assertEqual(source.count("evaluation_server("), 1)
@@ -239,7 +239,8 @@ class EvaluationServer(unittest.TestCase):
 
     def test_every_tool_that_reads_the_settings_asks_first(self):
         """Config holds the key, so the guard is the very next statement after every Config()."""
-        tools = ("eval_routing", "eval_flows", "eval_facts", "check_voices", "demo_video")
+        tools = ("eval_routing", "eval_flows", "eval_facts", "eval_whose", "check_voices",
+                 "demo_video")
         for name in tools:
             with self.subTest(name):
                 source = (ROOT / "tools" / f"{name}.py").read_text()
@@ -248,7 +249,8 @@ class EvaluationServer(unittest.TestCase):
 
     def test_no_other_tool_reads_the_settings(self):
         """A new tool that reads the key is added to the list above, with the guard."""
-        listed = {"eval_routing", "eval_flows", "eval_facts", "check_voices", "demo_video"}
+        listed = {"eval_routing", "eval_flows", "eval_facts", "eval_whose", "check_voices",
+                  "demo_video"}
         for path in (ROOT / "tools").glob("*.py"):
             if path.stem in listed:
                 continue

@@ -12,6 +12,7 @@
 | Live protocol | `TUXISTANT_LIVE=1 TUXISTANT_SERVER=host:8080 TUXISTANT_API_KEY=... python3 -m unittest tests.test_realtime_live` | LocalAI. `TUXISTANT_SERVER` is required: without it the test fails rather than falling back to localhost |
 | Which tool the model picks | `python3 tools/eval_routing.py` | LocalAI |
 | Whole requests | `python3 tools/eval_flows.py "a request"` | LocalAI |
+| Whose figures a request asks for | `python3 tools/eval_whose.py` | LocalAI. Takes under a minute, and reads nothing from this computer |
 | Whether facts are right, or made up | `python3 tools/eval_facts.py` | LocalAI, the internet and SearXNG. Takes about 15 minutes, so run it in the background |
 | A real Home Assistant | `TUX_HA_REAL=1 python3 -m unittest tests.test_homeassistant_real` | Docker and the `ghcr.io/home-assistant/home-assistant:stable` image, about 3.5 GB on disk. Starts its own container on 127.0.0.1, removes it afterwards |
 | Do the voices say the words | `TUXISTANT_SERVER=host:port python3 tools/check_voices.py`, or `--server host:port` | LocalAI. Like the evaluations, it won't send the key to the default localhost:8080 or to any address on this computer unless that server is named for the run |

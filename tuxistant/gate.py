@@ -82,6 +82,9 @@ class Session:
         self.found: list[str] = []      # file.find's latest results, so "the second one" works
         self.tainted = False            # read something private: see Skills.execute
         self.after: list[Speak] = []    # said by the app once the reply is over
+        self.asked: str | None = None   # the words being answered, or None until they're known
+        self.elsewhere = False          # they ask about another machine: see whose.py
+        self.was_elsewhere = False      # and so did the words before them
         self.waiting = None     # a task that asked the user something: see planner.run
         self.replying = False   # set by the daemon alone, while it hands the task the answer
         self.confirm: Confirm = confirm or _refuse
@@ -89,6 +92,13 @@ class Session:
         self.selection = selection or _no_selection     # async: the selected text, or ""
         self.act = act      # runs an action with its own history record
         self.notice = notice or (lambda _speak: None)   # a Speak to say now, mid-action
+
+    def hears(self, text: str | None):
+        """The user's own words, set by the turn and its client, never by a tool. None: they are
+        being said, and aren't known yet."""
+        if text is not None:
+            self.was_elsewhere, self.elsewhere = self.elsewhere, False
+        self.asked = text
 
     async def execute(self, name: str, arguments: str) -> tuple[str, dict]:
         """Runs another action through the same gates, and the history shows it like any other.

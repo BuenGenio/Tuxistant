@@ -103,8 +103,10 @@ class Tailscale(unittest.TestCase):
         for on in (False, True):
             with self.subTest(on=on), mock.patch.object(system, "_tool", side_effect=fake_ip):
                 skills = Skills(config={**DEFAULTS, "say_tailscale_address": on})
-                _, result = asyncio.run(skills.execute("system_info", '{"about": "ip"}', Session()))
-                self.assertIs("tailscale" in result["ip"], on)
+                session = Session()
+                _, result = asyncio.run(skills.execute("system_info", '{"about": "ip"}', session))
+                self.assertEqual(result, {APP_SAYS: True})
+                self.assertIs("100.101.102.103" in session.after[0].text, on)
 
     def test_the_switch_reaches_the_tool_through_the_saved_config(self):
         with tempfile.TemporaryDirectory() as folder:
